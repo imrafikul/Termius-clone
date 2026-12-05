@@ -645,7 +645,23 @@ function AppContent() {
           />
         )}
 
-        {activeTab === 'cloud-vm' && <CloudVmView />}
+        {activeTab === 'cloud-vm' && (
+          <CloudVmView
+            connectionState={connectionState}
+            connectionStats={connectionStats}
+            activeProfile={activeProfile}
+            onConnectProfile={(profile, overrideProtocol) => {
+              setActiveProfileId(profile.id);
+              if (connectionState === 'CONNECTED' || connectionState === 'GATEWAY_READY') {
+                void disconnectSequence().then(() => startConnectionSequence(profile, overrideProtocol));
+              } else {
+                void startConnectionSequence(profile, overrideProtocol);
+              }
+            }}
+            onDisconnectVpn={() => void disconnectSequence()}
+            onNavigateTab={(tab) => setActiveTab(tab)}
+          />
+        )}
 
         {activeTab === 'topology' && (
           <TopologyBuilderView

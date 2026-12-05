@@ -26,11 +26,30 @@ import {
   Globe,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { CloudVmNode, CloudVmOsType, CloudVmStreamProtocol, VpnProfile } from '../types/vpn';
+import {
+  CloudVmNode,
+  CloudVmOsType,
+  CloudVmStreamProtocol,
+  ConnectionState,
+  ConnectionStats,
+  VpnProfile,
+  VpnProtocol,
+} from '../types/vpn';
+import { BuiltInPhoneOs } from './BuiltInPhoneOs';
 
 type DrawerTab = 'pptp-vpn' | 'android-deploy' | 'adb-tools';
 type AndroidTemplate = 'docker-android-playstore' | 'redroid-scrcpy';
 type DevicePreset = 'pixel' | 'galaxy' | 'tablet' | 'fit';
+type EmulatorMode = 'instant' | 'cloud';
+
+export interface CloudVmViewProps {
+  connectionState?: ConnectionState;
+  connectionStats?: ConnectionStats;
+  activeProfile?: VpnProfile | null;
+  onConnectProfile?: (profile: VpnProfile, overrideProtocol?: VpnProtocol) => void;
+  onDisconnectVpn?: () => void;
+  onNavigateTab?: (tab: 'webui' | 'huawei-olt' | 'terminal' | 'profiles') => void;
+}
 
 interface ProbeStatus {
   loading: boolean;
@@ -273,9 +292,38 @@ adb -s 127.0.0.1:5555 shell am start -a android.settings.VPN_SETTINGS
 adb -s 127.0.0.1:5555 install -r app.apk`;
 }
 
-export const CloudVmView: React.FC = () => {
+const EMPTY_STATS: ConnectionStats = {
+  uptimeSeconds: 0,
+  bytesIn: 0,
+  bytesOut: 0,
+  packetsIn: 0,
+  packetsOut: 0,
+  rateInKbps: 0,
+  rateOutKbps: 0,
+  assignedTunnelIp: '',
+  remoteGatewayIp: '',
+  activeRoutes: [],
+  greCallId: 0,
+  rttMs: 0,
+  packetLossPercent: 0,
+  pptpTunnelConnected: false,
+  pptpPortVerified: false,
+  jumpGatewayReady: false,
+};
+
+export const CloudVmView: React.FC<CloudVmViewProps> = ({
+  connectionState = 'DISCONNECTED',
+  connectionStats = EMPTY_STATS,
+  activeProfile: propActiveProfile = null,
+  onConnectProfile,
+  onDisconnectVpn,
+  onNavigateTab,
+}) => {
   const { cloudVms, saveCloudVm, deleteCloudVm, profiles, activeProfileId } = useAuth();
 
+  const [emulatorMode, setEmulatorMode] = useState<EmulatorMode>('instant');
+  const [instantPoweredOn, setInstantPoweredOn] = useState(true);
+  const [instantReloadCount, setInstantReloadCount] = useState(0);
   const [selectedId, setSelectedId] = useState<string>('');
   const [isBooted, setIsBooted] = useState(false);
   const [iframeKey, setIframeKey] = useState(0);
@@ -405,6 +453,7 @@ export const CloudVmView: React.FC = () => {
         notes: formNotes.trim(),
       });
       setSelectedId(saved.id);
+      setEmulatorMode('cloud');
       setShowModal(false);
     } catch (err: unknown) {
       setFormError(err instanceof Error ? err.message : 'Emulator সেভ করা যায়নি।');
@@ -593,6 +642,7 @@ export const CloudVmView: React.FC = () => {
                   <div
                     key={emu.id}
                     onClick={() => {
+                      setEmulatorMode('cloud');
                       if (selectedEmu?.id !== emu.id) {
                         setSelectedId(emu.id);
                         setIsBooted(false);
@@ -681,19 +731,53 @@ export const CloudVmView: React.FC = () => {
               )}
               <div className="min-w-0">
                 <div className="text-xs font-semibold text-white truncate">
-                  {selectedEmu ? selectedEmu.name : 'Android Emulator · Ready to Boot'}
+                  {emulatorMode === 'instant'
+                    ? 'Built-in Phone · Instant Mode (No VPS)'
+                    : selectedEmu
+                    ? selectedEmu.name
+                    : 'Cloud Android Stream · Ready to Boot'}
                 </div>
                 <div className="text-[11px] font-mono text-slate-400 truncate tabular-nums">
-                  {selectedEmu
+                  {emulatorMode === 'instant'
+                    ? `YouTube · Chrome · MikroTik VPN · Ping · ${
+                        instantPoweredOn ? 'RUNNING' : 'SLEEP'
+                      } · ${isLandscape ? 'Landscape' : 'Portrait'}`
+                    : selectedEmu
                     ? `${EMULATOR_ENGINES[selectedEmu.osType]?.shortLabel || 'Android'} · ${
                         isBooted ? 'RUNNING' : 'POWERED OFF'
                       } · ${isLandscape ? 'Landscape' : 'Portrait'}`
-                    : 'Connect your Cloud Android Emulator URL to boot phone screen'}
+                    : 'Connect your Cloud Android Emulator URL for real Play Store'}
                 </div>
               </div>
             </div>
 
             <div className="flex items-center gap-1.5 flex-wrap">
+              {/* Instant Mode vs Cloud Android VPS Stream Switch */}
+              <div className="flex items-center bg-slate-800 border border-slate-700 rounded-md p-0.5 text-[11px] font-semibold">
+                <button
+                  type="button"
+                  onClick={() => setEmulatorMode('instant')}
+                  className={`px-2.5 py-1 rounded transition-colors cursor-pointer whitespace-nowrap ${
+                    emulatorMode === 'instant'
+                      ? 'bg-emerald-500 text-slate-950'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  Instant Phone
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEmulatorMode('cloud')}
+                  className={`px-2.5 py-1 rounded transition-colors cursor-pointer whitespace-nowrap ${
+                    emulatorMode === 'cloud'
+                      ? 'bg-white text-slate-950'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  Cloud VPS
+                </button>
+              </div>
+
               {/* Device Chassis Size Selector */}
               <div className="flex items-center bg-slate-800 border border-slate-700 rounded-md p-0.5 text-[11px] font-mono">
                 {(
@@ -719,7 +803,7 @@ export const CloudVmView: React.FC = () => {
                 ))}
               </div>
 
-              {selectedEmu && (
+              {emulatorMode === 'cloud' && selectedEmu && (
                 <button
                   type="button"
                   onClick={() => {
@@ -749,7 +833,7 @@ export const CloudVmView: React.FC = () => {
           </div>
 
           {/* Mixed Content Alert for HTTP on HTTPS */}
-          {isMixedContent && (
+          {emulatorMode === 'cloud' && isMixedContent && (
             <div className="bg-amber-950/90 border-b border-amber-800 px-4 py-2 text-xs text-amber-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div className="flex items-start sm:items-center gap-2">
                 <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5 sm:mt-0" />
@@ -799,7 +883,39 @@ export const CloudVmView: React.FC = () => {
                 className="bg-black relative flex items-center justify-center overflow-hidden"
                 style={{ height: screenDimensions.height }}
               >
-                {selectedEmu && isBooted && isSafeHttpUrl(selectedEmu.streamUrl) ? (
+                {emulatorMode === 'instant' ? (
+                  instantPoweredOn ? (
+                    <BuiltInPhoneOs
+                      profiles={profiles}
+                      activeProfile={propActiveProfile || linkedProfile}
+                      connectionState={connectionState}
+                      connectionStats={connectionStats}
+                      onConnectProfile={onConnectProfile}
+                      onDisconnectVpn={onDisconnectVpn}
+                      onSwitchToCloudStream={() => setEmulatorMode('cloud')}
+                      onOpenSetupScript={() => {
+                        setAndroidTemplate('docker-android-playstore');
+                        setDrawerTab('android-deploy');
+                      }}
+                      onNavigateTab={onNavigateTab}
+                      externalResetSignal={instantReloadCount}
+                    />
+                  ) : (
+                    <div className="px-6 py-8 text-center space-y-4">
+                      <div className="w-14 h-14 rounded-2xl bg-neutral-900 border border-neutral-800 flex items-center justify-center mx-auto text-neutral-400">
+                        <Power className="w-7 h-7" />
+                      </div>
+                      <p className="text-xs text-neutral-400">Phone screen is powered off</p>
+                      <button
+                        type="button"
+                        onClick={() => setInstantPoweredOn(true)}
+                        className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer"
+                      >
+                        Power On Phone
+                      </button>
+                    </div>
+                  )
+                ) : selectedEmu && isBooted && isSafeHttpUrl(selectedEmu.streamUrl) ? (
                   <iframe
                     key={`${selectedEmu.id}_${iframeKey}`}
                     src={selectedEmu.streamUrl}
@@ -913,14 +1029,22 @@ export const CloudVmView: React.FC = () => {
             <div className="flex sm:flex-col items-center gap-2 bg-slate-900 border border-slate-800 rounded-xl p-2 shrink-0">
               <button
                 type="button"
-                disabled={!selectedEmu}
+                disabled={emulatorMode === 'cloud' && !selectedEmu}
                 onClick={() => {
-                  setIsBooted((prev) => !prev);
-                  setIframeKey((k) => k + 1);
+                  if (emulatorMode === 'instant') {
+                    setInstantPoweredOn((prev) => !prev);
+                  } else {
+                    setIsBooted((prev) => !prev);
+                    setIframeKey((k) => k + 1);
+                  }
                 }}
-                title={isBooted ? 'Power Off Emulator' : 'Power On Emulator'}
+                title={
+                  (emulatorMode === 'instant' ? instantPoweredOn : isBooted)
+                    ? 'Power Off Emulator'
+                    : 'Power On Emulator'
+                }
                 className={`w-10 h-10 rounded-lg flex items-center justify-center transition-colors cursor-pointer disabled:opacity-40 ${
-                  isBooted
+                  (emulatorMode === 'instant' ? instantPoweredOn : isBooted)
                     ? 'bg-red-600/20 text-red-400 hover:bg-red-600 hover:text-white border border-red-800'
                     : 'bg-emerald-600/20 text-emerald-400 hover:bg-emerald-600 hover:text-white border border-emerald-800'
                 }`}
@@ -939,8 +1063,14 @@ export const CloudVmView: React.FC = () => {
 
               <button
                 type="button"
-                disabled={!selectedEmu || !isBooted}
-                onClick={() => setIframeKey((k) => k + 1)}
+                disabled={emulatorMode === 'cloud' && (!selectedEmu || !isBooted)}
+                onClick={() => {
+                  if (emulatorMode === 'instant') {
+                    setInstantReloadCount((c) => c + 1);
+                  } else {
+                    setIframeKey((k) => k + 1);
+                  }
+                }}
                 title="Reload Android Screen"
                 className="w-10 h-10 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 flex items-center justify-center cursor-pointer disabled:opacity-40"
               >
