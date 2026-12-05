@@ -14,7 +14,7 @@ dependencies:
   # Embedded Multi-Vendor Terminal & USB-OTG Console Cable
   dartssh2: ^2.11.0
   xterm: ^4.0.0
-  usb_serial: ^0.5.2
+  usb_serial: ^0.6.0
 
   # Local Persistence for ISP Profiles & Preferences
   shared_preferences: ^2.2.3

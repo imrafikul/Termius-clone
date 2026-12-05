@@ -54,6 +54,15 @@ jobs:
       - name: Get Flutter Dependencies
         run: flutter pub get
 
+      - name: Patch Legacy Android Plugins for Gradle 8 / AGP 8
+        run: |
+          set -euo pipefail
+          PUB_CACHE_DIR="${PUB_CACHE:-$HOME/.pub-cache}"
+          if [ -d "$PUB_CACHE_DIR/hosted/pub.dev" ]; then
+            # Replace removed jcenter() calls in any older pub plugin build.gradle files
+            find "$PUB_CACHE_DIR/hosted/pub.dev" -path "*/android/build.gradle" -type f -exec sed -i 's/jcenter()/mavenCentral()/g' {} + || true
+          fi
+
       - name: Build Universal Release APK
         run: flutter build apk --release --no-tree-shake-icons
 

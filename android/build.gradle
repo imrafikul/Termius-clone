@@ -9,10 +9,17 @@ rootProject.buildDir = '../build'
 subprojects {
     project.buildDir = "${rootProject.buildDir}/${project.name}"
 }
-subprojects {
-    afterEvaluate { proj ->
-        if (proj.plugins.hasPlugin("com.android.library") || proj.plugins.hasPlugin("com.android.application")) {
-            proj.android {
+subprojects { proj ->
+    proj.plugins.withId("com.android.library") {
+        proj.android {
+            if (namespace == null) {
+                def manifestFile = proj.file("src/main/AndroidManifest.xml")
+                if (manifestFile.exists()) {
+                    def matcher = (manifestFile.text =~ /package\s*=\s*["']([^"']+)["']/)
+                    if (matcher.find()) {
+                        namespace = matcher.group(1)
+                    }
+                }
                 if (namespace == null) {
                     namespace = (proj.group && proj.group.toString().trim()) ? proj.group.toString() : "com.plugin.${proj.name.replace('-', '_')}"
                 }
