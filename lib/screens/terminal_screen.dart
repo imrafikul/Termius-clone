@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:dartssh2/dartssh2.dart';
 import 'package:xterm/xterm.dart';
@@ -276,7 +277,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
       };
 
       session.terminal.onOutput = (data) {
-        sshSession.write(utf8.encode(data));
+        sshSession.write(Uint8List.fromList(utf8.encode(data)));
       };
 
       sshSession.stdout.listen((data) {
@@ -505,7 +506,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
     if (_sessions.isEmpty) return;
     final current = _sessions[_activeSessionIndex];
     if (current.protocol == TerminalProtocol.ssh && current.sshSession != null) {
-      current.sshSession?.write(utf8.encode(payload));
+      current.sshSession?.write(Uint8List.fromList(utf8.encode(payload)));
     } else if (current.protocol == TerminalProtocol.telnet && current.telnetClient != null) {
       current.telnetClient?.sendString(payload);
     } else if (current.protocol == TerminalProtocol.serial && current.serialClient != null) {

@@ -61,11 +61,11 @@ class UsbSerialConsoleService {
       },
       onDone: () {
         _connected = false;
-        onDisconnect?.('USB Console Cable unplugged.');
+        onDisconnect?.call('USB Console Cable unplugged.');
       },
       onError: (Object err) {
         _connected = false;
-        onDisconnect?.('Serial read error: $err');
+        onDisconnect?.call('Serial read error: $err');
       },
     );
 
