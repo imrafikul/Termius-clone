@@ -46,16 +46,23 @@ function getSafeLocalhostCallbackOrigin(): string | null {
   return null;
 }
 
+const ANDROID_BRIDGE_SESSION_KEY = 'universalwebui_android_bridge';
+
 function getSafeAndroidAuthCallback(): string | null {
   if (typeof window === 'undefined') return null;
   const params = new URLSearchParams(window.location.search);
   const raw = params.get('android_auth_callback');
-  if (raw && raw.startsWith('universalwebui://auth')) {
+  if ((raw && raw.startsWith('universalwebui://auth')) || params.get('android_login') === '1') {
+    try {
+      window.sessionStorage.setItem(ANDROID_BRIDGE_SESSION_KEY, '1');
+    } catch {}
     return 'universalwebui://auth';
   }
-  if (params.get('android_login') === '1') {
-    return 'universalwebui://auth';
-  }
+  try {
+    if (window.sessionStorage.getItem(ANDROID_BRIDGE_SESSION_KEY) === '1') {
+      return 'universalwebui://auth';
+    }
+  } catch {}
   return null;
 }
 
@@ -95,13 +102,52 @@ function AppContent() {
   } = useAuth();
 
   const desktopAuthCallbackOrigin = useMemo(() => getSafeLocalhostCallbackOrigin(), []);
-  const androidAuthCallback = useMemo(() => getSafeAndroidAuthCallback(), []);
+  const [androidAuthCallback, setAndroidAuthCallback] = useState<string | null>(() => getSafeAndroidAuthCallback());
   const [bridgeBusy, setBridgeBusy] = useState(false);
   const [bridgeError, setBridgeError] = useState<string | null>(null);
   const [androidDeepLink, setAndroidDeepLink] = useState<string | null>(null);
   const [androidLoginCode, setAndroidLoginCode] = useState<string | null>(null);
   const [copiedAndroidCode, setCopiedAndroidCode] = useState(false);
   const [copiedDomain, setCopiedDomain] = useState(false);
+
+  const finalizeAndroidBridgeForUser = async (fbUser: NonNullable<typeof user>, autoOpen: boolean) => {
+    if (!androidAuthCallback) return;
+    setBridgeBusy(true);
+    setBridgeError(null);
+    try {
+      const idToken = await fbUser.getIdToken(true);
+      const payloadStr = encodeBase64UrlUtf8(
+        JSON.stringify({
+          uid: fbUser.uid,
+          email: fbUser.email || '',
+          name: fbUser.displayName || fbUser.email || 'Network Engineer',
+          photo: fbUser.photoURL || '',
+          token: idToken,
+          ts: Date.now(),
+        })
+      );
+      const deepLink = `${androidAuthCallback}?payload=${encodeURIComponent(payloadStr)}`;
+      setAndroidLoginCode(payloadStr);
+      setAndroidDeepLink(deepLink);
+      setBridgeBusy(false);
+      try {
+        window.sessionStorage.removeItem(ANDROID_BRIDGE_SESSION_KEY);
+      } catch {}
+      if (autoOpen) {
+        window.location.href = deepLink;
+      }
+    } catch (err: unknown) {
+      setBridgeError(err instanceof Error ? err.message : String(err));
+      setBridgeBusy(false);
+    }
+  };
+
+  // If user just returned from mobile signInWithRedirect (or is already signed in on Chrome), auto-prepare Android handoff
+  useEffect(() => {
+    if (androidAuthCallback && user && !androidDeepLink && !bridgeBusy) {
+      void finalizeAndroidBridgeForUser(user, true);
+    }
+  }, [androidAuthCallback, user]);
 
   const handleDesktopBridgeSignIn = async () => {
     if (!desktopAuthCallbackOrigin) return;
@@ -126,11 +172,18 @@ function AppContent() {
     }
   };
 
-  const handleAndroidBridgeSignIn = async () => {
+  const handleAndroidBridgeSignIn = async (forceAccountPicker = false) => {
     if (!androidAuthCallback) return;
+    if (!forceAccountPicker && user) {
+      await finalizeAndroidBridgeForUser(user, true);
+      return;
+    }
     setBridgeBusy(true);
     setBridgeError(null);
     try {
+      try {
+        window.sessionStorage.setItem(ANDROID_BRIDGE_SESSION_KEY, '1');
+      } catch {}
       const mobileAuth = await signInWithGoogleForMobileBridge();
       if (!mobileAuth) {
         setBridgeBusy(false);
@@ -150,6 +203,9 @@ function AppContent() {
       setAndroidLoginCode(payloadStr);
       setAndroidDeepLink(deepLink);
       setBridgeBusy(false);
+      try {
+        window.sessionStorage.removeItem(ANDROID_BRIDGE_SESSION_KEY);
+      } catch {}
       window.location.href = deepLink;
     } catch (err: unknown) {
       setBridgeError(err instanceof Error ? err.message : String(err));
@@ -502,7 +558,7 @@ function AppContent() {
             <button
               type="button"
               disabled={bridgeBusy}
-              onClick={handleAndroidBridgeSignIn}
+              onClick={() => void handleAndroidBridgeSignIn(false)}
               className="w-full py-3 px-4 rounded-xl bg-black hover:bg-slate-800 disabled:opacity-60 text-white font-semibold text-sm transition cursor-pointer"
             >
               {bridgeBusy ? 'Signing in with Google...' : 'Login with Google Account'}
@@ -510,7 +566,7 @@ function AppContent() {
           ) : (
             <div className="space-y-2.5">
               <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-900 font-medium">
-                Google Sign-In সফল হয়েছে! অ্যাপ অটো-ওপেন না হলে নিচের বাটনে ট্যাপ করুন।
+                Google Sign-In সফল হয়েছে{user?.email ? ` (${user.email})` : ''}! অ্যাপ অটো-ওপেন না হলে নিচের বাটনে ট্যাপ করুন।
               </div>
               <a
                 href={androidDeepLink}
@@ -533,8 +589,32 @@ function AppContent() {
                   <span>{copiedAndroidCode ? 'Login Code Copied — Paste inside App' : 'Copy Login Code (Fallback)'}</span>
                 </button>
               )}
+              <button
+                type="button"
+                disabled={bridgeBusy}
+                onClick={() => void handleAndroidBridgeSignIn(true)}
+                className="w-full py-2 px-3 rounded-xl text-xs font-semibold text-slate-700 hover:text-black hover:bg-slate-100 transition cursor-pointer"
+              >
+                Use Another Google Account
+              </button>
             </div>
           )}
+
+          <button
+            type="button"
+            onClick={() => {
+              try {
+                window.sessionStorage.removeItem(ANDROID_BRIDGE_SESSION_KEY);
+              } catch {}
+              setAndroidAuthCallback(null);
+              if (window.location.search) {
+                window.history.replaceState(null, '', window.location.pathname);
+              }
+            }}
+            className="w-full text-center text-[11px] text-slate-500 hover:text-black underline cursor-pointer"
+          >
+            Continue in Web Browser instead
+          </button>
 
           <p className="text-[11px] text-slate-500 text-center pt-1">
             Secured by Google Firebase · t.me/merafikul

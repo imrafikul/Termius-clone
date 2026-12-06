@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../models/pptp_profile.dart';
 import '../services/auth_service.dart';
 import '../services/storage_service.dart';
@@ -25,8 +26,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
     message: 'Disconnected',
   );
   bool _isLoading = true;
-  bool _useCloudRelay = true;
-  String _relayServerUrl = AuthService.defaultPortalUrl;
+  // Default to Native Android VPN (real full-duplex SSTP/L2TP/PPTP-Auto tun0 engine)
+  bool _useCloudRelay = false;
+  String _selectedProtocol = 'pptp'; // 'pptp' (Auto), 'l2tp', 'sstp'
+  String _relayServerUrl = AuthService.devPortalUrl;
 
   @override
   void initState() {
@@ -40,9 +43,22 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final activeId = await _storageService.getActiveProfileId();
     final relayUrl = await _authService.getRelayServerUrl();
     if (!mounted) return;
+    final resolvedActiveId = activeId ?? (profiles.isNotEmpty ? profiles.first.id : null);
+    PPTPProfile? activeProf;
+    if (resolvedActiveId != null) {
+      for (final p in profiles) {
+        if (p.id == resolvedActiveId) {
+          activeProf = p;
+          break;
+        }
+      }
+    }
     setState(() {
       _profiles = profiles;
-      _activeProfileId = activeId ?? (profiles.isNotEmpty ? profiles.first.id : null);
+      _activeProfileId = resolvedActiveId;
+      if (activeProf != null) {
+        _selectedProtocol = activeProf.protocol;
+      }
       _relayServerUrl = relayUrl;
       _isLoading = false;
     });
@@ -76,7 +92,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
           setState(() {
             _vpnStatus = const VpnStatusEvent(
               state: VpnState.disconnected,
-              message: 'Cloud Relay PPTP Disconnected',
+              message: 'VPS Relay VPN Disconnected',
             );
           });
         }
@@ -92,12 +108,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
         setState(() {
           _vpnStatus = VpnStatusEvent(
             state: VpnState.connecting,
-            message: 'Dialing PPTP ${profile.host}:${profile.port} via Cloud/VPS Relay...',
+            message:
+                'Dialing ${_selectedProtocol.toUpperCase()} ${profile.host}:${profile.port} via VPS Relay...',
           );
         });
         final res = await _authService.connectViaCloudRelay(
           profile,
           customServerUrl: _relayServerUrl,
+          overrideProtocol: _selectedProtocol,
         );
         if (!mounted) return;
         setState(() {
@@ -117,7 +135,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
           }
         });
       } else {
-        await _vpnService.connect(profile);
+        await _vpnService.connect(profile, overrideProtocol: _selectedProtocol);
       }
     }
   }
@@ -129,7 +147,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
       builder: (ctx) => AlertDialog(
         backgroundColor: const Color(0xFF0F172A),
         title: const Text(
-          'Cloud / VPS Relay Server URL',
+          'VPS / Cloud Relay Server URL',
           style: TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w700),
         ),
         content: TextField(
@@ -165,6 +183,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final routerIpCtrl = TextEditingController(text: existing?.routerIp ?? '192.168.88.1');
     final sshPortCtrl = TextEditingController(text: (existing?.sshPort ?? 22).toString());
     final winboxPortCtrl = TextEditingController(text: (existing?.winboxPort ?? 8291).toString());
+    String proto = existing?.protocol ?? 'pptp';
     bool mppe = existing?.mppeEnabled ?? true;
     bool obscurePass = true;
 
@@ -196,7 +215,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
                           Text(
-                            existing == null ? 'Add ISP PPTP Profile' : 'Edit Profile',
+                            existing == null ? 'Add ISP VPN Profile' : 'Edit VPN Profile',
                             style: const TextStyle(
                               fontSize: 18,
                               fontWeight: FontWeight.w700,
@@ -209,29 +228,36 @@ class _DashboardScreenState extends State<DashboardScreen> {
                           ),
                         ],
                       ),
-                      const SizedBox(height: 16),
-                      // Tunnel Routing Notice
-                      Container(
-                        padding: const EdgeInsets.all(12),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFF1E293B),
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: const Color(0xFF334155)),
-                        ),
-                        child: const Row(
-                          children: [
-                            Icon(Icons.shield_outlined, color: Colors.cyanAccent, size: 20),
-                            SizedBox(width: 10),
+                      const SizedBox(height: 12),
+                      // Protocol Selector
+                      Row(
+                        children: [
+                          for (final item in const [
+                            ('pptp', 'PPTP Auto', 1723),
+                            ('l2tp', 'L2TP', 1701),
+                            ('sstp', 'SSTP', 443),
+                          ])
                             Expanded(
-                              child: Text(
-                                'Supports both Split-Tunnel private CIDRs (e.g. 192.168.88.0/24) and Full VPN (0.0.0.0/0).',
-                                style: TextStyle(color: Colors.white70, fontSize: 12),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 3),
+                                child: ChoiceChip(
+                                  label: Text(item.$2, style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700)),
+                                  selected: proto == item.$1,
+                                  selectedColor: Colors.cyanAccent,
+                                  backgroundColor: const Color(0xFF1E293B),
+                                  labelStyle: TextStyle(color: proto == item.$1 ? Colors.black : Colors.white70),
+                                  onSelected: (_) {
+                                    setModalState(() {
+                                      proto = item.$1;
+                                      portCtrl.text = item.$3.toString();
+                                    });
+                                  },
+                                ),
                               ),
                             ),
-                          ],
-                        ),
+                        ],
                       ),
-                      const SizedBox(height: 16),
+                      const SizedBox(height: 12),
                       TextFormField(
                         controller: nameCtrl,
                         style: const TextStyle(color: Colors.white),
@@ -246,7 +272,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                             child: TextFormField(
                               controller: hostCtrl,
                               style: const TextStyle(color: Colors.white),
-                              decoration: _inputDecoration('PPTP Server Host/IP', '103.45.89.12'),
+                              decoration: _inputDecoration('MikroTik Public IP / Host', '103.45.89.12'),
                               validator: (v) => v == null || v.isEmpty ? 'Host required' : null,
                             ),
                           ),
@@ -269,7 +295,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                             child: TextFormField(
                               controller: userCtrl,
                               style: const TextStyle(color: Colors.white),
-                              decoration: _inputDecoration('Username', 'admin'),
+                              decoration: _inputDecoration('PPP Username', 'vpnuser'),
                               validator: (v) => v == null || v.isEmpty ? 'User required' : null,
                             ),
                           ),
@@ -279,7 +305,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                               controller: passCtrl,
                               obscureText: obscurePass,
                               style: const TextStyle(color: Colors.white),
-                              decoration: _inputDecoration('Password', '••••••••').copyWith(
+                              decoration: _inputDecoration('PPP Password', '••••••••').copyWith(
                                 suffixIcon: IconButton(
                                   icon: Icon(
                                     obscurePass ? Icons.visibility_off : Icons.visibility,
@@ -298,11 +324,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       TextFormField(
                         controller: subnetCtrl,
                         style: const TextStyle(color: Colors.white, fontFamily: 'monospace'),
-                        decoration: _inputDecoration('Target Subnets (CIDRs or 0.0.0.0/0)', '0.0.0.0/0 or 192.168.88.0/24'),
-                        validator: (v) {
-                          if (v == null || v.trim().isEmpty) return 'Subnet required';
-                          return null;
-                        },
+                        decoration: _inputDecoration('Target Subnets (CIDRs or 0.0.0.0/0)', '192.168.88.0/24 or 0.0.0.0/0'),
+                        validator: (v) => v == null || v.trim().isEmpty ? 'Subnet required' : null,
                       ),
                       const SizedBox(height: 12),
                       Row(
@@ -323,7 +346,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                               controller: sshPortCtrl,
                               keyboardType: TextInputType.number,
                               style: const TextStyle(color: Colors.white),
-                              decoration: _inputDecoration('SSH Port', '22'),
+                              decoration: _inputDecoration('SSH', '22'),
                             ),
                           ),
                           const SizedBox(width: 10),
@@ -353,7 +376,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                           ),
                         ],
                       ),
-                      const SizedBox(height: 20),
+                      const SizedBox(height: 16),
                       SizedBox(
                         width: double.infinity,
                         height: 48,
@@ -368,6 +391,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                             final newProfile = PPTPProfile(
                               id: existing?.id ?? 'prof_${DateTime.now().millisecondsSinceEpoch}',
                               ispName: nameCtrl.text.trim(),
+                              protocol: proto,
                               host: hostCtrl.text.trim(),
                               port: int.tryParse(portCtrl.text) ?? 1723,
                               username: userCtrl.text.trim(),
@@ -440,6 +464,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final isConnected = _vpnStatus.state == VpnState.connected;
     final isPending = _vpnStatus.state == VpnState.connecting ||
         _vpnStatus.state == VpnState.authenticating;
+    final hasMikrotikHint = (_vpnStatus.error ?? '').contains('l2tp-server');
 
     return Scaffold(
       backgroundColor: const Color(0xFF0B0F19),
@@ -458,7 +483,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
             ),
             const SizedBox(width: 10),
             const Text(
-              'PPTP Solution',
+              'VPN Manager',
               style: TextStyle(fontWeight: FontWeight.w700, fontSize: 18, color: Colors.white),
             ),
           ],
@@ -472,7 +497,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
               await _loadData();
               if (mounted) {
                 ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(content: Text(count > 0 ? 'Synced $count profile(s) from Cloud' : 'Profiles up to date')),
+                  SnackBar(
+                    content: Text(
+                      count > 0 ? 'Synced $count profile(s) from Cloud' : 'Profiles up to date',
+                    ),
+                  ),
                 );
               }
             },
@@ -491,7 +520,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
               children: [
                 // Active Connection Card
                 Container(
-                  padding: const EdgeInsets.all(20),
+                  padding: const EdgeInsets.all(18),
                   decoration: BoxDecoration(
                     color: const Color(0xFF111827),
                     borderRadius: BorderRadius.circular(14),
@@ -529,16 +558,21 @@ class _DashboardScreenState extends State<DashboardScreen> {
                             ],
                           ),
                           Text(
-                            isConnected ? 'tun0 active' : 'idle',
-                            style: const TextStyle(
-                              color: Colors.white38,
+                            isConnected
+                                ? (_vpnStatus.assignedIp != null
+                                    ? 'IP ${_vpnStatus.assignedIp}'
+                                    : 'tun0 active')
+                                : 'idle',
+                            style: TextStyle(
+                              color: isConnected ? const Color(0xFF34D399) : Colors.white38,
                               fontFamily: 'monospace',
                               fontSize: 12,
+                              fontWeight: FontWeight.w700,
                             ),
                           ),
                         ],
                       ),
-                      const SizedBox(height: 14),
+                      const SizedBox(height: 12),
                       Text(
                         active?.ispName ?? 'No Profile Selected',
                         style: const TextStyle(
@@ -549,69 +583,87 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        'Target Host: ${active?.host ?? "—"} : ${active?.port ?? 1723}',
+                        'Host: ${active?.host ?? "—"} · User: ${active?.username ?? "—"}',
                         style: const TextStyle(color: Colors.white60, fontSize: 13),
                       ),
                       const SizedBox(height: 12),
-                      // Routing Summary + Engine Mode Toggle
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFF1E293B),
-                          borderRadius: BorderRadius.circular(6),
-                        ),
-                        child: Row(
-                          children: [
-                            const Icon(Icons.alt_route, size: 16, color: Colors.cyanAccent),
-                            const SizedBox(width: 8),
+
+                      // Protocol Selector Chips (PPTP Auto / L2TP / SSTP)
+                      Row(
+                        children: [
+                          for (final item in const [
+                            ('pptp', 'PPTP Auto'),
+                            ('l2tp', 'L2TP (1701)'),
+                            ('sstp', 'SSTP (443)'),
+                          ])
                             Expanded(
-                              child: Text(
-                                'Route: ${active?.targetSubnet ?? "None"} · ${_useCloudRelay ? "Cloud/VPS Relay" : "Local Android"}',
-                                style: const TextStyle(
-                                  color: Colors.white70,
-                                  fontFamily: 'monospace',
-                                  fontSize: 11,
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 2),
+                                child: ChoiceChip(
+                                  label: Text(
+                                    item.$2,
+                                    style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700),
+                                  ),
+                                  selected: _selectedProtocol == item.$1,
+                                  selectedColor: Colors.cyanAccent,
+                                  backgroundColor: const Color(0xFF1E293B),
+                                  labelStyle: TextStyle(
+                                    color: _selectedProtocol == item.$1 ? Colors.black : Colors.white70,
+                                  ),
+                                  onSelected: isConnected || isPending
+                                      ? null
+                                      : (_) => setState(() => _selectedProtocol = item.$1),
                                 ),
-                                overflow: TextOverflow.ellipsis,
                               ),
                             ),
-                          ],
-                        ),
+                        ],
                       ),
-                      const SizedBox(height: 10),
-                      // Engine Mode Switcher (Cloud/VPS Relay vs Android Local)
+                      const SizedBox(height: 8),
+
+                      // Engine Mode Switcher (Native Android VPN vs VPS Relay)
                       Row(
                         children: [
                           Expanded(
                             child: ChoiceChip(
-                              label: const Text('Cloud/VPS PPTP Relay', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700)),
-                              selected: _useCloudRelay,
-                              selectedColor: Colors.cyanAccent,
+                              label: const Text(
+                                'Native Android VPN',
+                                style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700),
+                              ),
+                              selected: !_useCloudRelay,
+                              selectedColor: const Color(0xFF10B981),
                               backgroundColor: const Color(0xFF1E293B),
-                              labelStyle: TextStyle(color: _useCloudRelay ? Colors.black : Colors.white70),
-                              onSelected: (_) => setState(() => _useCloudRelay = true),
+                              labelStyle: TextStyle(color: !_useCloudRelay ? Colors.black : Colors.white70),
+                              onSelected: isConnected || isPending
+                                  ? null
+                                  : (_) => setState(() => _useCloudRelay = false),
                             ),
                           ),
                           const SizedBox(width: 8),
                           Expanded(
                             child: ChoiceChip(
-                              label: const Text('Android Local', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700)),
-                              selected: !_useCloudRelay,
+                              label: const Text(
+                                'VPS PPTP Relay',
+                                style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700),
+                              ),
+                              selected: _useCloudRelay,
                               selectedColor: Colors.amberAccent,
                               backgroundColor: const Color(0xFF1E293B),
-                              labelStyle: TextStyle(color: !_useCloudRelay ? Colors.black : Colors.white70),
-                              onSelected: (_) => setState(() => _useCloudRelay = false),
+                              labelStyle: TextStyle(color: _useCloudRelay ? Colors.black : Colors.white70),
+                              onSelected: isConnected || isPending
+                                  ? null
+                                  : (_) => setState(() => _useCloudRelay = true),
                             ),
                           ),
                         ],
                       ),
+
                       if (_useCloudRelay) ...[
                         const SizedBox(height: 6),
                         Row(
                           children: [
                             Expanded(
                               child: Text(
-                                'Relay: $_relayServerUrl',
+                                'VPS: $_relayServerUrl',
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: const TextStyle(color: Colors.white54, fontFamily: 'monospace', fontSize: 10),
@@ -631,32 +683,48 @@ class _DashboardScreenState extends State<DashboardScreen> {
                         ),
                       ] else ...[
                         const SizedBox(height: 6),
-                        Row(
+                        Text(
+                          _selectedProtocol == 'pptp'
+                              ? 'PPTP Auto verifies TCP 1723 and builds a real Android tun0 tunnel via SSTP/L2TP using the same MikroTik PPP credentials.'
+                              : 'Direct pure-Kotlin full-duplex ${_selectedProtocol.toUpperCase()} Android tun0 tunnel (PAP/CHAP/MS-CHAPv2 + IPCP).',
+                          style: const TextStyle(color: Colors.white54, fontSize: 10),
+                        ),
+                      ],
+
+                      const SizedBox(height: 10),
+                      // Route Summary
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF1E293B),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Row(
                           children: [
-                            const Expanded(
+                            const Icon(Icons.alt_route, size: 16, color: Colors.cyanAccent),
+                            const SizedBox(width: 8),
+                            Expanded(
                               child: Text(
-                                'Android 12+ blocks raw GRE (Proto 47) for non-root apps. Use Cloud/VPS Relay or SSTP.',
-                                style: TextStyle(color: Colors.amberAccent, fontSize: 10),
+                                isConnected && _vpnStatus.activeRoutes.isNotEmpty
+                                    ? 'Active Routes: ${_vpnStatus.activeRoutes.join(", ")}'
+                                    : 'Route: ${active?.targetSubnet ?? "None"}',
+                                style: const TextStyle(
+                                  color: Colors.white70,
+                                  fontFamily: 'monospace',
+                                  fontSize: 11,
+                                ),
+                                overflow: TextOverflow.ellipsis,
                               ),
-                            ),
-                            TextButton(
-                              onPressed: () => _authService.openAndroidVpnSettings(),
-                              style: TextButton.styleFrom(
-                                foregroundColor: Colors.cyanAccent,
-                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                minimumSize: Size.zero,
-                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                              ),
-                              child: const Text('VPN Settings', style: TextStyle(fontSize: 11)),
                             ),
                           ],
                         ),
-                      ],
+                      ),
+
                       if (_vpnStatus.message.isNotEmpty || _vpnStatus.error != null) ...[
                         const SizedBox(height: 8),
                         Container(
                           width: double.infinity,
-                          padding: const EdgeInsets.all(9),
+                          padding: const EdgeInsets.all(10),
                           decoration: BoxDecoration(
                             color: _vpnStatus.state == VpnState.error
                                 ? const Color(0xFF450A0A)
@@ -668,20 +736,56 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                   : const Color(0xFF334155),
                             ),
                           ),
-                          child: Text(
-                            _vpnStatus.error != null && _vpnStatus.error!.isNotEmpty
-                                ? '${_vpnStatus.message}\n${_vpnStatus.error}'
-                                : _vpnStatus.message,
-                            style: TextStyle(
-                              color: _vpnStatus.state == VpnState.error ? Colors.redAccent : Colors.white70,
-                              fontFamily: 'monospace',
-                              fontSize: 11,
-                            ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                _vpnStatus.error != null && _vpnStatus.error!.isNotEmpty
+                                    ? '${_vpnStatus.message}\n${_vpnStatus.error}'
+                                    : _vpnStatus.message,
+                                style: TextStyle(
+                                  color: _vpnStatus.state == VpnState.error
+                                      ? Colors.redAccent
+                                      : Colors.white70,
+                                  fontFamily: 'monospace',
+                                  fontSize: 11,
+                                ),
+                              ),
+                              if (hasMikrotikHint) ...[
+                                const SizedBox(height: 8),
+                                OutlinedButton.icon(
+                                  style: OutlinedButton.styleFrom(
+                                    foregroundColor: Colors.cyanAccent,
+                                    side: const BorderSide(color: Colors.cyanAccent),
+                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                    minimumSize: Size.zero,
+                                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                  ),
+                                  icon: const Icon(Icons.copy, size: 14),
+                                  label: const Text(
+                                    'Copy MikroTik L2TP/SSTP Enable CLI',
+                                    style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700),
+                                  ),
+                                  onPressed: () {
+                                    Clipboard.setData(const ClipboardData(
+                                      text:
+                                          '/interface l2tp-server server set enabled=yes use-ipsec=no\n/interface sstp-server server set enabled=yes',
+                                    ));
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      const SnackBar(
+                                        content: Text('Copied MikroTik CLI! Paste into MikroTik Terminal.'),
+                                      ),
+                                    );
+                                  },
+                                ),
+                              ],
+                            ],
                           ),
                         ),
                       ],
                       const SizedBox(height: 16),
-                      // Action buttons
+
+                      // Connect / Disconnect Button
                       Row(
                         children: [
                           Expanded(
@@ -705,8 +809,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                   : Icon(isConnected ? Icons.power_settings_new : Icons.play_arrow),
                               label: Text(
                                 isConnected
-                                    ? 'Disconnect'
-                                    : (isPending ? 'Connecting...' : 'Connect PPTP'),
+                                    ? 'Disconnect VPN'
+                                    : (isPending
+                                        ? 'Connecting...'
+                                        : 'Connect ${_selectedProtocol.toUpperCase()}'),
                                 style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
                               ),
                               onPressed: active == null ? null : () => _toggleVpn(active),
@@ -793,7 +899,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     child: ListTile(
                       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
                       title: Text(
-                        profile.ispName,
+                        '${profile.ispName}  [${profile.protocol.toUpperCase()}]',
                         style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600, fontSize: 14),
                       ),
                       subtitle: Column(
@@ -801,7 +907,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                         children: [
                           const SizedBox(height: 4),
                           Text(
-                            'Host: ${profile.host} · User: ${profile.username}',
+                            'Host: ${profile.host}:${profile.port} · User: ${profile.username}',
                             style: const TextStyle(color: Colors.white60, fontSize: 12),
                           ),
                           const SizedBox(height: 2),
@@ -817,7 +923,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
                         onSelected: (val) async {
                           if (val == 'select') {
                             await _storageService.setActiveProfileId(profile.id);
-                            setState(() => _activeProfileId = profile.id);
+                            setState(() {
+                              _activeProfileId = profile.id;
+                              _selectedProtocol = profile.protocol;
+                            });
                           } else if (val == 'edit') {
                             _showAddEditProfileDialog(profile);
                           } else if (val == 'delete') {
@@ -845,7 +954,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       ),
                       onTap: () async {
                         await _storageService.setActiveProfileId(profile.id);
-                        setState(() => _activeProfileId = profile.id);
+                        setState(() {
+                          _activeProfileId = profile.id;
+                          _selectedProtocol = profile.protocol;
+                        });
                       },
                     ),
                   );

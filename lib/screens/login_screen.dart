@@ -14,14 +14,29 @@ class LoginScreen extends StatefulWidget {
 class _LoginScreenState extends State<LoginScreen> {
   final AuthService _auth = AuthService();
   final TextEditingController _codeCtrl = TextEditingController();
+  final TextEditingController _portalCtrl = TextEditingController();
   bool _busy = false;
   bool _showManualCode = false;
   String? _statusMessage;
   String? _errorMessage;
 
   @override
+  void initState() {
+    super.initState();
+    _loadPortal();
+  }
+
+  Future<void> _loadPortal() async {
+    final saved = await _auth.getCustomPortalUrl();
+    if (mounted && saved.isNotEmpty) {
+      _portalCtrl.text = saved;
+    }
+  }
+
+  @override
   void dispose() {
     _codeCtrl.dispose();
+    _portalCtrl.dispose();
     super.dispose();
   }
 
@@ -29,11 +44,16 @@ class _LoginScreenState extends State<LoginScreen> {
     setState(() {
       _busy = true;
       _errorMessage = null;
-      _statusMessage =
-          'Opening Google Sign-In in Chrome... Complete sign-in and return to the app.';
+      _statusMessage = 'Checking live Google Sign-In portal...';
     });
     try {
-      await _auth.startGoogleLogin(useDevPortal: useDevPortal);
+      final openedBase = await _auth.startGoogleLogin(useDevPortal: useDevPortal);
+      if (mounted) {
+        setState(() {
+          _statusMessage =
+              'Opened Google Sign-In ($openedBase) in Chrome. Complete login to return automatically, or copy the Login Code from the Web App Account menu.';
+        });
+      }
     } catch (e) {
       if (mounted) {
         setState(() {
@@ -44,6 +64,18 @@ class _LoginScreenState extends State<LoginScreen> {
       if (mounted) {
         setState(() => _busy = false);
       }
+    }
+  }
+
+  Future<void> _saveCustomPortal() async {
+    await _auth.setCustomPortalUrl(_portalCtrl.text.trim());
+    if (mounted) {
+      setState(() {
+        _statusMessage = _portalCtrl.text.trim().isEmpty
+            ? 'Reset to automatic live portal detection.'
+            : 'Saved custom Portal URL: ${_portalCtrl.text.trim()}';
+        _errorMessage = null;
+      });
     }
   }
 
@@ -65,7 +97,7 @@ class _LoginScreenState extends State<LoginScreen> {
     } else {
       setState(() {
         _busy = false;
-        _errorMessage = 'Invalid Login Code. Please sign in with Google again and copy the full code.';
+        _errorMessage = 'Invalid Login Code. Please sign in with Google in Web App and copy the full code.';
       });
     }
   }
@@ -237,7 +269,7 @@ class _LoginScreenState extends State<LoginScreen> {
               ),
               const SizedBox(height: 18),
 
-              // Fallback Manual Login Code Paste
+              // Fallback Manual Login Code & Custom Portal URL
               InkWell(
                 onTap: () => setState(() => _showManualCode = !_showManualCode),
                 borderRadius: BorderRadius.circular(8),
@@ -251,9 +283,11 @@ class _LoginScreenState extends State<LoginScreen> {
                         color: const Color(0xFF475569),
                       ),
                       const SizedBox(width: 4),
-                      const Text(
-                        'Browser auto-return না হলে Login Code পেস্ট করুন',
-                        style: TextStyle(fontSize: 12, color: Color(0xFF475569), fontWeight: FontWeight.w600),
+                      const Expanded(
+                        child: Text(
+                          'Login Code পেস্ট করুন / Custom Portal URL সেট করুন',
+                          style: TextStyle(fontSize: 12, color: Color(0xFF475569), fontWeight: FontWeight.w600),
+                        ),
                       ),
                     ],
                   ),
@@ -267,7 +301,7 @@ class _LoginScreenState extends State<LoginScreen> {
                   maxLines: 2,
                   style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
                   decoration: InputDecoration(
-                    hintText: 'Paste Login Code from Chrome...',
+                    hintText: 'Paste Login Code from Web App Account Menu...',
                     border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
                     isDense: true,
                   ),
@@ -289,6 +323,27 @@ class _LoginScreenState extends State<LoginScreen> {
                         style: ElevatedButton.styleFrom(backgroundColor: Colors.black, foregroundColor: Colors.white),
                         child: const Text('Verify Code', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
                       ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _portalCtrl,
+                        style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
+                        decoration: InputDecoration(
+                          hintText: 'Optional custom Portal URL (https://...)',
+                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                          isDense: true,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    OutlinedButton(
+                      onPressed: _saveCustomPortal,
+                      child: const Text('Save', style: TextStyle(fontSize: 12)),
                     ),
                   ],
                 ),

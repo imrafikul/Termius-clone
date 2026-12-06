@@ -14,6 +14,7 @@ import {
   auth,
   db,
   signInWithGoogle,
+  consumeGoogleRedirectResult,
   signInWithGoogleCredential,
   signOutUser,
   handleFirestoreError,
@@ -212,6 +213,19 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         setLoading(false);
       });
     }
+  }, []);
+
+  // Mobile Redirect Auth: consume pending signInWithRedirect result cleanly on mount
+  useEffect(() => {
+    consumeGoogleRedirectResult().catch((err: unknown) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('auth/unauthorized-domain')) {
+        const host = typeof window !== 'undefined' ? window.location.hostname : 'localhost';
+        setUnauthorizedDomainHost(host);
+      } else if (msg) {
+        setErrorMessage('Google লগইন সম্পন্ন হয়নি: ' + msg);
+      }
+    });
   }, []);
 
   // REAL-TIME AUTO UPDATE: Strict per-Google-account isolation on Auth & Firestore changes

@@ -3,6 +3,8 @@ import {
   getAuth,
   GoogleAuthProvider,
   signInWithPopup,
+  signInWithRedirect,
+  getRedirectResult,
   signInWithCredential,
   signOut as fbSignOut,
   User,
@@ -153,20 +155,52 @@ export async function testConnection() {
 }
 testConnection();
 
-// Sign in with Google Popup
+export function isMobileBrowser(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return /Android|iPhone|iPad|iPod|Mobile|Opera Mini|IEMobile/i.test(navigator.userAgent);
+}
+
+// Consume any pending mobile signInWithRedirect result safely on app boot
+export async function consumeGoogleRedirectResult(): Promise<User | null> {
+  try {
+    const result = await getRedirectResult(auth);
+    return result?.user || null;
+  } catch (err: any) {
+    if (
+      err?.code === 'auth/popup-closed-by-user' ||
+      err?.code === 'auth/cancelled-popup-request' ||
+      err?.code === 'auth/no-auth-event'
+    ) {
+      return null;
+    }
+    throw err;
+  }
+}
+
+// Sign in with Google Popup (with automatic signInWithRedirect fallback for mobile browsers / blocked popups)
 export async function signInWithGoogle(): Promise<User | null> {
   try {
     const result = await signInWithPopup(auth, googleProvider);
     return result.user;
   } catch (err: any) {
+    const code = String(err?.code || '');
+    const msg = String(err?.message || '');
     if (
-      err?.code === 'auth/popup-closed-by-user' ||
-      err?.code === 'auth/cancelled-popup-request' ||
-      err?.message?.includes('auth/popup-closed-by-user') ||
-      err?.message?.includes('cancelled-popup-request')
+      code === 'auth/popup-closed-by-user' ||
+      code === 'auth/cancelled-popup-request' ||
+      msg.includes('auth/popup-closed-by-user') ||
+      msg.includes('cancelled-popup-request')
     ) {
-      // User simply closed the popup before completing sign-in. This is expected user action, not an error.
       console.info('Google Sign-in was dismissed by user.');
+      return null;
+    }
+    if (
+      code === 'auth/popup-blocked' ||
+      code === 'auth/operation-not-supported-in-this-environment' ||
+      code === 'auth/web-storage-unsupported' ||
+      (isMobileBrowser() && code !== 'auth/unauthorized-domain')
+    ) {
+      await signInWithRedirect(auth, googleProvider);
       return null;
     }
     throw err;
@@ -200,7 +234,7 @@ export async function signInWithGoogleForDesktopBridge(): Promise<{
   }
 }
 
-// Sign in with Google Popup and return Firebase user profile + ID token for Android APK deep-link bridge
+// Sign in with Google and return Firebase user profile + ID token for Android APK deep-link bridge
 export async function signInWithGoogleForMobileBridge(): Promise<{
   uid: string;
   email: string;
@@ -220,12 +254,22 @@ export async function signInWithGoogleForMobileBridge(): Promise<{
       idToken,
     };
   } catch (err: any) {
+    const code = String(err?.code || '');
+    const msg = String(err?.message || '');
     if (
-      err?.code === 'auth/popup-closed-by-user' ||
-      err?.code === 'auth/cancelled-popup-request' ||
-      err?.message?.includes('auth/popup-closed-by-user') ||
-      err?.message?.includes('cancelled-popup-request')
+      code === 'auth/popup-closed-by-user' ||
+      code === 'auth/cancelled-popup-request' ||
+      msg.includes('auth/popup-closed-by-user') ||
+      msg.includes('cancelled-popup-request')
     ) {
+      return null;
+    }
+    if (
+      code === 'auth/popup-blocked' ||
+      code === 'auth/operation-not-supported-in-this-environment' ||
+      (isMobileBrowser() && code !== 'auth/unauthorized-domain')
+    ) {
+      await signInWithRedirect(auth, googleProvider);
       return null;
     }
     throw err;

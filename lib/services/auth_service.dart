@@ -75,6 +75,7 @@ class CloudRelayResult {
 class AuthService {
   static const String _storageKeyUser = 'universal_webui_google_user_v1';
   static const String _storageKeyRelayUrl = 'universal_webui_relay_server_url_v1';
+  static const String _storageKeyPortalUrl = 'universal_webui_auth_portal_url_v1';
 
   static const String defaultPortalUrl =
       'https://ais-pre-asqdovr5velabzynznrur2-605117365928.asia-southeast1.run.app';
@@ -157,11 +158,64 @@ class AuthService {
     await _bridgeChannel.invokeMethod<bool>('openAndroidVpnSettings');
   }
 
-  Future<void> startGoogleLogin({bool useDevPortal = false}) async {
-    final base = useDevPortal ? devPortalUrl : defaultPortalUrl;
+  Future<String> getCustomPortalUrl() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getString(_storageKeyPortalUrl)?.trim() ?? '';
+  }
+
+  Future<void> setCustomPortalUrl(String url) async {
+    final prefs = await SharedPreferences.getInstance();
+    final clean = url.trim().replaceAll(RegExp(r'/+$'), '');
+    if (clean.isEmpty) {
+      await prefs.remove(_storageKeyPortalUrl);
+    } else {
+      await prefs.setString(_storageKeyPortalUrl, clean);
+    }
+  }
+
+  Future<bool> _isPortalUrlReachable(String baseUrl) async {
+    final uri = Uri.tryParse(baseUrl);
+    if (uri == null || (!uri.isScheme('https') && !uri.isScheme('http'))) {
+      return false;
+    }
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 4);
+    try {
+      final req = await client.openUrl('HEAD', uri);
+      req.followRedirects = false;
+      final res = await req.close().timeout(const Duration(seconds: 4));
+      await res.drain<void>();
+      // Treat 2xx and 3xx (e.g. OAuth/session redirect) as live; reject 404/5xx
+      return res.statusCode >= 200 && res.statusCode < 400;
+    } catch (_) {
+      return false;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  /// Auto-selects the first live (non-404) WebUI Auth Portal so Google Sign-In never hits a dead 404 page.
+  Future<String> resolveActivePortalUrl({bool preferDev = false}) async {
+    final custom = await getCustomPortalUrl();
+    final candidates = <String>[
+      if (custom.isNotEmpty) custom,
+      if (preferDev) devPortalUrl else defaultPortalUrl,
+      if (preferDev) defaultPortalUrl else devPortalUrl,
+    ];
+
+    for (final candidate in candidates) {
+      if (await _isPortalUrlReachable(candidate)) {
+        return candidate;
+      }
+    }
+    return devPortalUrl;
+  }
+
+  Future<String> startGoogleLogin({bool useDevPortal = false}) async {
+    final base = await resolveActivePortalUrl(preferDev: useDevPortal);
     final url =
         '$base/?android_auth_callback=${Uri.encodeComponent('universalwebui://auth')}';
     await openExternalUrl(url);
+    return base;
   }
 
   Future<AppUser?> completeFromCallbackOrCode(String rawInput) async {
@@ -220,13 +274,15 @@ class AuthService {
     final prefs = await SharedPreferences.getInstance();
     final saved = prefs.getString(_storageKeyRelayUrl)?.trim();
     if (saved != null && saved.isNotEmpty) return saved;
-    return defaultPortalUrl;
+    final customPortal = await getCustomPortalUrl();
+    if (customPortal.isNotEmpty) return customPortal;
+    return devPortalUrl;
   }
 
   Future<void> setRelayServerUrl(String url) async {
     final prefs = await SharedPreferences.getInstance();
     final clean = url.trim().replaceAll(RegExp(r'/+$'), '');
-    await prefs.setString(_storageKeyRelayUrl, clean.isEmpty ? defaultPortalUrl : clean);
+    await prefs.setString(_storageKeyRelayUrl, clean.isEmpty ? devPortalUrl : clean);
   }
 
   /// Syncs the signed-in user's isolated Firestore PPTP/VPN profiles into local storage.
@@ -284,11 +340,15 @@ class AuthService {
         final host = readStr('host');
         if (id.isEmpty || host.isEmpty) continue;
 
+        final protoRaw = readStr('protocol', 'pptp').toLowerCase();
+        final proto = (protoRaw == 'l2tp' || protoRaw == 'sstp') ? protoRaw : 'pptp';
+
         final profile = PPTPProfile(
           id: id,
           ispName: readStr('ispName', 'ISP Router'),
+          protocol: proto,
           host: host,
-          port: readInt('port', 1723),
+          port: readInt('port', proto == 'sstp' ? 443 : (proto == 'l2tp' ? 1701 : 1723)),
           username: readStr('username'),
           password: readStr('password'),
           targetSubnet: readStr('targetSubnet', '0.0.0.0/0'),
@@ -297,7 +357,7 @@ class AuthService {
           winboxPort: readInt('winboxPort', 8291),
           webPort: readInt('webPort', 80),
           apiPort: readInt('apiPort', 8728),
-          mtu: readInt('mtu', 1400),
+          mtu: readInt('mtu', 1360),
           mppeEnabled: readBool('mppeEnabled', true),
           createdAt: DateTime.now(),
         );
@@ -312,45 +372,59 @@ class AuthService {
     }
   }
 
-  /// Connects PPTP/L2TP/SSTP via the WebUI/VPS Linux Server Relay (bypasses Android 12+ GRE Protocol 47 block).
+  /// Connects PPTP/L2TP/SSTP via a Linux VPS / WebUI Server Relay running server.ts + vpn_tunnel_daemon.py.
   Future<CloudRelayResult> connectViaCloudRelay(
     PPTPProfile profile, {
     String? customServerUrl,
+    String? overrideProtocol,
   }) async {
     final base = (customServerUrl ?? await getRelayServerUrl())
         .trim()
         .replaceAll(RegExp(r'/+$'), '');
-    final uri = Uri.parse('$base/api/vpn/connect');
+    final uri = Uri.tryParse('$base/api/vpn/connect');
+    if (uri == null || (!uri.isScheme('http') && !uri.isScheme('https'))) {
+      return const CloudRelayResult(
+        connected: false,
+        message: 'Invalid VPS Relay Server URL',
+        error: 'Set a valid http:// or https:// VPS URL in Edit VPS.',
+      );
+    }
 
+    final proto = (overrideProtocol ?? profile.protocol).trim().toLowerCase();
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 12);
     try {
       final req = await client.postUrl(uri);
       req.headers.contentType = ContentType.json;
       final payload = jsonEncode({
-        'protocol': 'pptp',
+        'protocol': proto,
         'host': profile.host,
         'port': profile.port,
         'username': profile.username,
         'password': profile.password,
-        'targetSubnet': profile.targetSubnet,
-        'routerIp': profile.routerIp,
-        'sshPort': profile.sshPort,
-        'winboxPort': profile.winboxPort,
-        'mtu': profile.mtu,
-        'mppeEnabled': profile.mppeEnabled,
-        'routingMode': profile.targetSubnet.trim() == '0.0.0.0/0' ? 'full' : 'split',
+        'subnets': profile.sanitizedSubnets,
       });
       req.write(payload);
 
-      final res = await req.close().timeout(const Duration(seconds: 25));
+      final res = await req.close().timeout(const Duration(seconds: 30));
       final body = await res.transform(utf8.decoder).join();
-      final data = jsonDecode(body) as Map<String, dynamic>;
 
+      if (res.statusCode == 404 || res.statusCode == 302 || !body.trimLeft().startsWith('{')) {
+        return CloudRelayResult(
+          connected: false,
+          message: 'Relay Server unavailable (HTTP ${res.statusCode})',
+          error: 'Use "Native Android VPN" mode directly on phone, or configure your own Linux VPS Relay URL.',
+        );
+      }
+
+      final data = jsonDecode(body) as Map<String, dynamic>;
       final ok = data['connected'] == true || data['pptpTunnelConnected'] == true;
       final gwReady = data['jumpGatewayReady'] == true;
-      final msg = (data['message'] ?? data['detail'] ?? '').toString();
       final err = data['error']?.toString();
-      final ip = data['assignedIp']?.toString() ?? data['localIp']?.toString();
+      final ip = data['clientIp']?.toString() ??
+          data['assignedIp']?.toString() ??
+          data['localIp']?.toString();
+      final gw = data['gatewayIp']?.toString();
+      final msg = (data['message'] ?? data['detail'] ?? '').toString();
 
       if (ok || gwReady) {
         return CloudRelayResult(
@@ -358,13 +432,15 @@ class AuthService {
           gatewayReady: gwReady,
           message: msg.isNotEmpty
               ? msg
-              : (ok ? 'Cloud Relay PPTP Connected' : 'MikroTik Gateway Reachable via Relay'),
+              : (ok
+                  ? 'VPS Relay ${proto.toUpperCase()} Connected${ip != null ? " ($ip -> ${gw ?? profile.host})" : ""}'
+                  : 'MikroTik Gateway Reachable via Relay'),
           assignedIp: ip,
         );
       }
       return CloudRelayResult(
         connected: false,
-        message: msg.isNotEmpty ? msg : 'Relay PPTP connection failed',
+        message: msg.isNotEmpty ? msg : 'Relay ${proto.toUpperCase()} connection failed',
         error: err ?? 'HTTP ${res.statusCode}',
       );
     } catch (e) {
@@ -382,7 +458,8 @@ class AuthService {
     final base = (customServerUrl ?? await getRelayServerUrl())
         .trim()
         .replaceAll(RegExp(r'/+$'), '');
-    final uri = Uri.parse('$base/api/vpn/disconnect');
+    final uri = Uri.tryParse('$base/api/vpn/disconnect');
+    if (uri == null) return;
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
     try {
       final req = await client.postUrl(uri);

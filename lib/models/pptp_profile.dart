@@ -4,6 +4,7 @@ import 'dart:convert';
 class PPTPProfile {
   final String id;
   final String ispName;
+  final String protocol; // 'pptp', 'l2tp', or 'sstp'
   final String host;
   final int port;
   final String username;
@@ -14,13 +15,14 @@ class PPTPProfile {
   final int winboxPort;     // Default 8291
   final int webPort;        // Default 80
   final int apiPort;        // Default 8728
-  final int mtu;            // Default 1400
+  final int mtu;            // Default 1360
   final bool mppeEnabled;   // Default true (128-bit)
   final DateTime createdAt;
 
   const PPTPProfile({
     required this.id,
     required this.ispName,
+    this.protocol = 'pptp',
     required this.host,
     this.port = 1723,
     required this.username,
@@ -31,7 +33,7 @@ class PPTPProfile {
     this.winboxPort = 8291,
     this.webPort = 80,
     this.apiPort = 8728,
-    this.mtu = 1400,
+    this.mtu = 1360,
     this.mppeEnabled = true,
     required this.createdAt,
   });
@@ -58,6 +60,7 @@ class PPTPProfile {
   PPTPProfile copyWith({
     String? id,
     String? ispName,
+    String? protocol,
     String? host,
     int? port,
     String? username,
@@ -75,6 +78,7 @@ class PPTPProfile {
     return PPTPProfile(
       id: id ?? this.id,
       ispName: ispName ?? this.ispName,
+      protocol: protocol ?? this.protocol,
       host: host ?? this.host,
       port: port ?? this.port,
       username: username ?? this.username,
@@ -95,6 +99,7 @@ class PPTPProfile {
     return {
       'id': id,
       'ispName': ispName,
+      'protocol': protocol,
       'host': host,
       'port': port,
       'username': username,
@@ -112,9 +117,12 @@ class PPTPProfile {
   }
 
   factory PPTPProfile.fromMap(Map<String, dynamic> map) {
+    final rawProto = (map['protocol'] ?? 'pptp').toString().toLowerCase();
+    final safeProto = (rawProto == 'l2tp' || rawProto == 'sstp') ? rawProto : 'pptp';
     return PPTPProfile(
       id: map['id'] ?? '',
       ispName: map['ispName'] ?? '',
+      protocol: safeProto,
       host: map['host'] ?? '',
       port: map['port']?.toInt() ?? 1723,
       username: map['username'] ?? '',
@@ -125,7 +133,7 @@ class PPTPProfile {
       winboxPort: map['winboxPort']?.toInt() ?? 8291,
       webPort: map['webPort']?.toInt() ?? 80,
       apiPort: map['apiPort']?.toInt() ?? 8728,
-      mtu: map['mtu']?.toInt() ?? 1400,
+      mtu: map['mtu']?.toInt() ?? 1360,
       mppeEnabled: map['mppeEnabled'] ?? true,
       createdAt: map['createdAt'] != null
           ? DateTime.parse(map['createdAt'])

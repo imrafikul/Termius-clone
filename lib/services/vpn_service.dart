@@ -115,8 +115,8 @@ class VpnService {
     );
   }
 
-  /// Initiates PPTP connection with strict split-tunneling.
-  Future<bool> connect(PPTPProfile profile) async {
+  /// Initiates PPTP Auto / L2TP / SSTP VPN connection via native Android VpnService.
+  Future<bool> connect(PPTPProfile profile, {String? overrideProtocol}) async {
     try {
       // Validate routing rule before sending to native
       if (!profile.hasValidRoutingRules) {
@@ -124,7 +124,9 @@ class VpnService {
             'Invalid routing configuration: No valid target subnets found.');
       }
 
+      final proto = (overrideProtocol ?? profile.protocol).trim().toLowerCase();
       final Map<String, dynamic> args = {
+        'protocol': proto,
         'host': profile.host,
         'port': profile.port,
         'username': profile.username,

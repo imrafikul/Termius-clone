@@ -18,6 +18,9 @@ import {
   Server,
   Globe,
   Smartphone,
+  Copy,
+  Check,
+  ExternalLink,
 } from 'lucide-react';
 import { ConnectionState, VpnProfile } from '../types/vpn';
 import { useAuth } from '../context/AuthContext';
@@ -42,6 +45,41 @@ export const Header: React.FC<HeaderProps> = ({
 }) => {
   const { user, isAdmin, license, loginWithGoogle, logout, syncStatus } = useAuth();
   const [showUserMenu, setShowUserMenu] = useState(false);
+  const [androidCodeBusy, setAndroidCodeBusy] = useState(false);
+  const [androidCodeCopied, setAndroidCodeCopied] = useState(false);
+  const [androidDeepLinkUrl, setAndroidDeepLinkUrl] = useState<string | null>(null);
+
+  const handleConnectAndroidApp = async (copyOnly = false) => {
+    if (!user || androidCodeBusy) return;
+    setAndroidCodeBusy(true);
+    try {
+      const idToken = await user.getIdToken(true);
+      const rawJson = JSON.stringify({
+        uid: user.uid,
+        email: user.email || '',
+        name: user.displayName || user.email || 'Network Engineer',
+        photo: user.photoURL || '',
+        token: idToken,
+        ts: Date.now(),
+      });
+      const bytes = new TextEncoder().encode(rawJson);
+      let binary = '';
+      for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+      const code = btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+      const deepLink = `universalwebui://auth?payload=${encodeURIComponent(code)}`;
+      setAndroidDeepLinkUrl(deepLink);
+      if (navigator.clipboard) {
+        await navigator.clipboard.writeText(code).catch(() => {});
+        setAndroidCodeCopied(true);
+        setTimeout(() => setAndroidCodeCopied(false), 3000);
+      }
+      if (!copyOnly) {
+        window.location.href = deepLink;
+      }
+    } finally {
+      setAndroidCodeBusy(false);
+    }
+  };
 
   const isVpnConnected = connectionState === 'CONNECTED';
   const isGatewayReady = connectionState === 'GATEWAY_READY';
@@ -319,6 +357,39 @@ export const Header: React.FC<HeaderProps> = ({
                       <p className="text-[10px] text-slate-600 leading-tight">
                         আপনার PPTP প্রোফাইল ও সেভ করা Telnet/SSH ক্রেডেনশিয়াল শুধু আপনার Google অ্যাকাউন্টে সীমাবদ্ধ।
                       </p>
+                    </div>
+
+                    <div className="my-2 p-2 rounded-lg bg-slate-50 border border-slate-200 space-y-1.5">
+                      <div className="flex items-center gap-1.5 text-black text-[11px] font-bold">
+                        <Smartphone className="w-3.5 h-3.5" />
+                        <span>Android APK Login Handoff</span>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={androidCodeBusy}
+                          onClick={() => void handleConnectAndroidApp(false)}
+                          className="flex-1 flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-md bg-black hover:bg-slate-800 text-white text-[11px] font-semibold transition cursor-pointer disabled:opacity-60"
+                        >
+                          <ExternalLink className="w-3 h-3" />
+                          <span>{androidCodeBusy ? 'Preparing...' : 'Open Android App'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={androidCodeBusy}
+                          onClick={() => void handleConnectAndroidApp(true)}
+                          className="flex items-center justify-center gap-1 py-1.5 px-2 rounded-md border border-slate-300 bg-white hover:bg-slate-100 text-black text-[11px] font-semibold transition cursor-pointer disabled:opacity-60"
+                          title="Copy Android Login Code"
+                        >
+                          {androidCodeCopied ? <Check className="w-3 h-3 text-emerald-700" /> : <Copy className="w-3 h-3" />}
+                          <span>{androidCodeCopied ? 'Copied' : 'Code'}</span>
+                        </button>
+                      </div>
+                      {androidDeepLinkUrl && (
+                        <p className="text-[10px] text-emerald-800 font-medium">
+                          Login Code কপি হয়েছে — Android App-এ পেস্ট করেও লগইন করতে পারবেন।
+                        </p>
+                      )}
                     </div>
 
                     <button
