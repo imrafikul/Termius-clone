@@ -34,13 +34,24 @@ jobs:
           channel: 'stable'
           cache: true
 
+      - name: Cache Consistent Android Signing Keystore (for In-Place Auto-Updates)
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: universal-webui-android-keystore-v1
+
       - name: Bootstrap Gradle 8.11.1 Wrapper & Android Properties
         run: |
           set -euo pipefail
           mkdir -p android/gradle/wrapper
+          VERSION_CODE=$((100 + ${{ github.run_number }}))
+          VERSION_NAME="2.0.${{ github.run_number }}"
+          echo "VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
+          echo "VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
+
           echo "flutter.sdk=$FLUTTER_ROOT" > android/local.properties
-          echo "flutter.versionCode=2" >> android/local.properties
-          echo "flutter.versionName=2.0.0" >> android/local.properties
+          echo "flutter.versionCode=$VERSION_CODE" >> android/local.properties
+          echo "flutter.versionName=$VERSION_NAME" >> android/local.properties
 
           # Generate gradle-wrapper.jar in an isolated temp dir so android/settings.gradle never interferes
           rm -rf /tmp/gw_init
@@ -67,13 +78,37 @@ jobs:
         run: flutter analyze --no-fatal-infos --no-fatal-warnings
 
       - name: Build Universal Release APK
-        run: flutter build apk --release --no-tree-shake-icons
+        run: flutter build apk --release --no-tree-shake-icons --build-name="$VERSION_NAME" --build-number="$VERSION_CODE"
+
+      - name: Generate Auto-Update Manifest (version.json)
+        run: |
+          set -euo pipefail
+          APK_PATH="build/app/outputs/flutter-apk/app-release.apk"
+          APK_SIZE=$(stat -c%s "$APK_PATH")
+          BUILT_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          COMMIT_MSG=$(git log -1 --pretty=%s | head -c 160)
+          APK_SIZE="$APK_SIZE" BUILT_AT="$BUILT_AT" COMMIT_MSG="$COMMIT_MSG" python3 -c '
+          import json, os
+          manifest = {
+              "versionCode": int(os.environ["VERSION_CODE"]),
+              "versionName": os.environ["VERSION_NAME"],
+              "apkUrl": "https://github.com/imrafikul/Termius-clone/releases/download/latest/app-release.apk",
+              "apkSize": int(os.environ["APK_SIZE"]),
+              "builtAt": os.environ["BUILT_AT"],
+              "notes": os.environ["COMMIT_MSG"],
+          }
+          with open("build/app/outputs/flutter-apk/version.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, indent=2)
+          '
+          cat build/app/outputs/flutter-apk/version.json
 
       - name: Upload APK Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: universal-webui-network-engineer-apk
-          path: build/app/outputs/flutter-apk/app-release.apk
+          path: |
+            build/app/outputs/flutter-apk/app-release.apk
+            build/app/outputs/flutter-apk/version.json
           retention-days: 30
 
       - name: Create or Update GitHub Release
@@ -85,11 +120,14 @@ jobs:
           name: "Universal WebUI for Network Engineer — Latest Releases"
           body: |
             ### Universal WebUI for Network Engineer — Ready-to-Install Releases
-            - **Android Universal APK:** `app-release.apk`
+            - **Android Universal APK (`v${{ env.VERSION_NAME }}`):** `app-release.apk`
+            - **Auto-Update Manifest:** `version.json`
             - **Windows 64-bit Standalone App:** `Universal-WebUI-Network-Engineer.exe`
             - **Linux x64 Standalone App:** `Universal-WebUI-Network-Engineer-Linux-x64`
-            - **All Features Included:** 12-Vendor OLT/Router/Switch WebUI, Live Telnet/SSH with `? Help` & `Tab`, Personal Command Notepad with 1-Tap Apply, Native PPTP/L2TP/SSTP VPN, and Ping/Port Diagnostics.
-          files: build/app/outputs/flutter-apk/app-release.apk
+            - **All Features Included:** 12-Vendor OLT/Router/Switch WebUI, Live Telnet/SSH with `? Help` & `Tab`, Personal Command Notepad with 1-Tap Apply, Native PPTP/L2TP/SSTP VPN, In-App Auto-Update, and Ping/Port Diagnostics.
+          files: |
+            build/app/outputs/flutter-apk/app-release.apk
+            build/app/outputs/flutter-apk/version.json
           fail_on_unmatched_files: false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

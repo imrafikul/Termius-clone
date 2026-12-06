@@ -25,8 +25,8 @@ import {
   fetchSystemRuntime,
 } from './services/api';
 
-const AUTHORIZED_CLOUD_PROD_URL = 'https://ais-pre-asqdovr5velabzynznrur2-605117365928.asia-southeast1.run.app';
-const AUTHORIZED_CLOUD_DEV_URL = 'https://ais-dev-asqdovr5velabzynznrur2-605117365928.asia-southeast1.run.app';
+const AUTHORIZED_CLOUD_PROD_URL = 'https://netroute.ai.studio';
+const AUTHORIZED_CLOUD_DEV_URL = 'https://netroute-pptp-manager-92163536420.asia-southeast1.run.app';
 
 function getSafeLocalhostCallbackOrigin(): string | null {
   if (typeof window === 'undefined') return null;
@@ -123,6 +123,7 @@ function AppContent() {
           name: fbUser.displayName || fbUser.email || 'Network Engineer',
           photo: fbUser.photoURL || '',
           token: idToken,
+          refreshToken: fbUser.refreshToken || '',
           ts: Date.now(),
         })
       );
@@ -196,6 +197,7 @@ function AppContent() {
           name: mobileAuth.displayName,
           photo: mobileAuth.photoURL,
           token: mobileAuth.idToken,
+          refreshToken: mobileAuth.refreshToken || '',
           ts: Date.now(),
         })
       );

@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../services/auth_service.dart';
+import '../services/update_service.dart';
+import '../widgets/update_dialog.dart';
 
 class LoginScreen extends StatefulWidget {
   final VoidCallback onSignedIn;
@@ -13,11 +15,46 @@ class LoginScreen extends StatefulWidget {
 
 class _LoginScreenState extends State<LoginScreen> {
   final AuthService _auth = AuthService();
+  final UpdateService _updater = UpdateService();
   final TextEditingController _codeCtrl = TextEditingController();
   bool _busy = false;
+  bool _checkingUpdate = false;
   bool _showManualCode = false;
+  String? _installedVersion;
   String? _statusMessage;
   String? _errorMessage;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadVersion();
+  }
+
+  Future<void> _loadVersion() async {
+    final v = await _updater.getInstalledVersion();
+    if (mounted && v != null) {
+      setState(() => _installedVersion = 'v${v.versionName}');
+    }
+  }
+
+  Future<void> _checkManualUpdate() async {
+    if (_checkingUpdate) return;
+    setState(() => _checkingUpdate = true);
+    final update = await _updater.checkForUpdate();
+    if (!mounted) return;
+    setState(() => _checkingUpdate = false);
+    if (update != null) {
+      await showAppUpdateDialog(context, update);
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'App is up to date${_installedVersion != null ? " ($_installedVersion)" : ""}.',
+          ),
+        ),
+      );
+    }
+  }
 
   @override
   void dispose() {
@@ -25,15 +62,15 @@ class _LoginScreenState extends State<LoginScreen> {
     super.dispose();
   }
 
-  Future<void> _handleGoogleSignIn() async {
+  Future<void> _handleGoogleSignIn({bool useBackup = false}) async {
     setState(() {
       _busy = true;
       _errorMessage = null;
       _statusMessage =
-          'Opening Google Sign-In in Chrome... Tap "Continue with Google Account" and choose your Gmail.';
+          'Opened Google Sign-In (${useBackup ? "Backup Portal" : "netroute.ai.studio"}) in Chrome. Tap "Login with Google Account", then tap "Return to Android App".';
     });
     try {
-      await _auth.startGoogleLogin();
+      await _auth.startGoogleLogin(useBackup: useBackup);
     } catch (e) {
       if (mounted) {
         setState(() {
@@ -177,12 +214,12 @@ class _LoginScreenState extends State<LoginScreen> {
                   ),
                 ),
 
-              // Primary Google Login CTA (direct on-device Firebase localhost bridge)
+              // Primary Google Login CTA (Public HTTPS Portal -> universalwebui://auth deep link)
               SizedBox(
                 width: double.infinity,
                 height: 52,
                 child: ElevatedButton.icon(
-                  onPressed: _busy ? null : _handleGoogleSignIn,
+                  onPressed: _busy ? null : () => _handleGoogleSignIn(),
                   style: ElevatedButton.styleFrom(
                     backgroundColor: Colors.black,
                     foregroundColor: Colors.white,
@@ -224,20 +261,42 @@ class _LoginScreenState extends State<LoginScreen> {
               ),
               const SizedBox(height: 14),
 
-              // Trust Strip
-              const Row(
+              // Trust Strip & App Version / Manual Auto-Update Check
+              Row(
                 children: [
-                  Icon(Icons.verified_user_outlined, size: 16, color: Color(0xFF047857)),
-                  SizedBox(width: 6),
-                  Text(
-                    'Secured by Google Firebase',
-                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: Color(0xFF1E293B)),
+                  const Icon(Icons.verified_user_outlined, size: 16, color: Color(0xFF047857)),
+                  const SizedBox(width: 6),
+                  const Expanded(
+                    child: Text(
+                      'Secured by Google Firebase',
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: Color(0xFF1E293B)),
+                    ),
+                  ),
+                  TextButton.icon(
+                    onPressed: _checkingUpdate ? null : _checkManualUpdate,
+                    style: TextButton.styleFrom(
+                      foregroundColor: Colors.black87,
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    icon: _checkingUpdate
+                        ? const SizedBox(
+                            width: 12,
+                            height: 12,
+                            child: CircularProgressIndicator(strokeWidth: 1.8, color: Colors.black),
+                          )
+                        : const Icon(Icons.system_update_alt_outlined, size: 14),
+                    label: Text(
+                      _installedVersion != null ? '$_installedVersion · Update' : 'Check Update',
+                      style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700),
+                    ),
                   ),
                 ],
               ),
-              const SizedBox(height: 18),
+              const SizedBox(height: 14),
 
-              // Fallback Manual Login Code Paste
+              // Fallback Manual Login Code Paste & Backup Server
               InkWell(
                 onTap: () => setState(() => _showManualCode = !_showManualCode),
                 borderRadius: BorderRadius.circular(8),
@@ -253,7 +312,7 @@ class _LoginScreenState extends State<LoginScreen> {
                       const SizedBox(width: 4),
                       const Expanded(
                         child: Text(
-                          'Browser auto-return না হলে Login Code পেস্ট করুন',
+                          'Browser auto-return না হলে Login Code পেস্ট করুন / Backup Login',
                           style: TextStyle(fontSize: 12, color: Color(0xFF475569), fontWeight: FontWeight.w600),
                         ),
                       ),
@@ -264,6 +323,23 @@ class _LoginScreenState extends State<LoginScreen> {
 
               if (_showManualCode) ...[
                 const SizedBox(height: 8),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    onPressed: _busy ? null : () => _handleGoogleSignIn(useBackup: true),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: Colors.black,
+                      side: const BorderSide(color: Color(0xFFCBD5E1)),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                    icon: const Icon(Icons.cloud_outlined, size: 16),
+                    label: const Text(
+                      'Try Backup Google Login Server',
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
                 TextField(
                   controller: _codeCtrl,
                   maxLines: 2,

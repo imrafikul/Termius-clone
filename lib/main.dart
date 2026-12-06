@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'models/pptp_profile.dart';
 import 'services/auth_service.dart';
+import 'services/update_service.dart';
+import 'widgets/update_dialog.dart';
 import 'screens/login_screen.dart';
 import 'screens/device_webui_screen.dart';
 import 'screens/terminal_screen.dart';
@@ -69,8 +71,10 @@ class AuthGate extends StatefulWidget {
 
 class _AuthGateState extends State<AuthGate> {
   final AuthService _auth = AuthService();
+  final UpdateService _updater = UpdateService();
   AppUser? _user;
   bool _checking = true;
+  bool _autoUpdateChecked = false;
   StreamSubscription<AppUser?>? _sub;
 
   @override
@@ -85,6 +89,9 @@ class _AuthGateState extends State<AuthGate> {
       }
     });
     _bootAuth();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _checkAutoUpdate();
+    });
   }
 
   Future<void> _bootAuth() async {
@@ -94,6 +101,17 @@ class _AuthGateState extends State<AuthGate> {
         _user = user;
         _checking = false;
       });
+    }
+  }
+
+  Future<void> _checkAutoUpdate() async {
+    if (_autoUpdateChecked) return;
+    _autoUpdateChecked = true;
+    await Future<void>.delayed(const Duration(milliseconds: 900));
+    if (!mounted) return;
+    final update = await _updater.checkForUpdate();
+    if (mounted && update != null) {
+      await showAppUpdateDialog(context, update);
     }
   }
 
@@ -158,6 +176,7 @@ class UniversalAppShell extends StatefulWidget {
 class _UniversalAppShellState extends State<UniversalAppShell> {
   int _tabIndex = 0;
   bool _syncing = false;
+  bool _checkingUpdate = false;
 
   late final PPTPProfile _defaultProfile = PPTPProfile(
     id: 'default_noc',
@@ -192,6 +211,27 @@ class _UniversalAppShellState extends State<UniversalAppShell> {
         ),
       ),
     );
+  }
+
+  Future<void> _checkForAppUpdate() async {
+    if (_checkingUpdate) return;
+    setState(() => _checkingUpdate = true);
+    final updater = UpdateService();
+    final update = await updater.checkForUpdate();
+    final installed = await updater.getInstalledVersion();
+    if (!mounted) return;
+    setState(() => _checkingUpdate = false);
+    if (update != null) {
+      await showAppUpdateDialog(context, update);
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'You are on the latest version${installed != null ? " (v${installed.versionName})" : ""}.',
+          ),
+        ),
+      );
+    }
   }
 
   @override
@@ -243,6 +283,19 @@ class _UniversalAppShellState extends State<UniversalAppShell> {
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: Colors.black87),
                     ),
+                  ),
+                  IconButton(
+                    tooltip: 'Check App Update',
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                    icon: _checkingUpdate
+                        ? const SizedBox(
+                            width: 15,
+                            height: 15,
+                            child: CircularProgressIndicator(strokeWidth: 2, color: Colors.black),
+                          )
+                        : const Icon(Icons.system_update_alt_outlined, size: 19, color: Colors.black87),
+                    onPressed: _checkForAppUpdate,
                   ),
                   IconButton(
                     tooltip: 'Sync Cloud Profiles',

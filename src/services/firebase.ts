@@ -241,6 +241,7 @@ export async function signInWithGoogleForMobileBridge(): Promise<{
   displayName: string;
   photoURL: string;
   idToken: string;
+  refreshToken: string;
 } | null> {
   try {
     const result = await signInWithPopup(auth, googleProvider);
@@ -252,6 +253,7 @@ export async function signInWithGoogleForMobileBridge(): Promise<{
       displayName: fbUser.displayName || fbUser.email || 'Network Engineer',
       photoURL: fbUser.photoURL || '',
       idToken,
+      refreshToken: fbUser.refreshToken || '',
     };
   } catch (err: any) {
     const code = String(err?.code || '');

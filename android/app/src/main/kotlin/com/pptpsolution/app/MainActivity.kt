@@ -2,6 +2,7 @@ package com.pptpsolution.app
 
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.net.VpnService
 import android.os.Build
@@ -9,10 +10,12 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
 
 class MainActivity : FlutterActivity() {
     companion object {
@@ -43,11 +46,16 @@ class MainActivity : FlutterActivity() {
 
     private fun captureAuthIntent(intent: Intent?) {
         val data = intent?.data ?: return
-        if (data.scheme == "universalwebui" && data.host == "auth") {
+        if (data.scheme == "universalwebui" && (data.host == "auth" || data.getQueryParameter("payload") != null)) {
             val link = data.toString()
-            pendingAuthLink = link
-            mainHandler.post {
-                authLinkSink?.success(link)
+            val sink = authLinkSink
+            if (sink != null) {
+                pendingAuthLink = null
+                mainHandler.post {
+                    sink.success(link)
+                }
+            } else {
+                pendingAuthLink = link
             }
         }
     }
@@ -60,9 +68,10 @@ class MainActivity : FlutterActivity() {
                 override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
                     authLinkSink = events
                     val link = pendingAuthLink
-                    if (link != null) {
+                    if (link != null && events != null) {
+                        pendingAuthLink = null
                         mainHandler.post {
-                            authLinkSink?.success(link)
+                            events.success(link)
                         }
                     }
                 }
@@ -108,6 +117,80 @@ class MainActivity : FlutterActivity() {
                         val link = pendingAuthLink
                         pendingAuthLink = null
                         result.success(link)
+                    }
+
+                    "getAppVersionInfo" -> {
+                        try {
+                            val pInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                packageManager.getPackageInfo(
+                                    packageName,
+                                    PackageManager.PackageInfoFlags.of(0)
+                                )
+                            } else {
+                                @Suppress("DEPRECATION")
+                                packageManager.getPackageInfo(packageName, 0)
+                            }
+                            val vCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                                pInfo.longVersionCode.toInt()
+                            } else {
+                                @Suppress("DEPRECATION")
+                                pInfo.versionCode
+                            }
+                            val updatesDir = File(cacheDir, "updates")
+                            if (!updatesDir.exists()) updatesDir.mkdirs()
+                            result.success(
+                                mapOf(
+                                    "versionName" to (pInfo.versionName ?: "2.0.0"),
+                                    "versionCode" to vCode,
+                                    "updatesDir" to updatesDir.absolutePath
+                                )
+                            )
+                        } catch (e: Exception) {
+                            result.error("VERSION_INFO_FAILED", e.message ?: "Could not read app version", null)
+                        }
+                    }
+
+                    "installApk" -> {
+                        val filePath = call.argument<String>("filePath")
+                        if (filePath.isNullOrBlank()) {
+                            result.error("INVALID_PATH", "Missing APK file path", null)
+                            return@setMethodCallHandler
+                        }
+                        val apkFile = File(filePath)
+                        if (!apkFile.exists()) {
+                            result.error("FILE_NOT_FOUND", "APK file not found", null)
+                            return@setMethodCallHandler
+                        }
+                        try {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                                !packageManager.canRequestPackageInstalls()
+                            ) {
+                                val permIntent = Intent(
+                                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                    Uri.parse("package:$packageName")
+                                ).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                startActivity(permIntent)
+                                result.success("PERMISSION_REQUIRED")
+                                return@setMethodCallHandler
+                            }
+
+                            val apkUri = FileProvider.getUriForFile(
+                                this,
+                                "$packageName.fileprovider",
+                                apkFile
+                            )
+                            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                                setDataAndType(apkUri, "application/vnd.android.package-archive")
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(installIntent)
+                            result.success("STARTED")
+                        } catch (e: Exception) {
+                            result.error("INSTALL_APK_FAILED", e.message ?: "Could not launch APK installer", null)
+                        }
                     }
 
                     else -> result.notImplemented()
