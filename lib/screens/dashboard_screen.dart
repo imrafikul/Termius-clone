@@ -29,7 +29,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
   // Default to Native Android VPN (real full-duplex SSTP/L2TP/PPTP-Auto tun0 engine)
   bool _useCloudRelay = false;
   String _selectedProtocol = 'pptp'; // 'pptp' (Auto), 'l2tp', 'sstp'
-  String _relayServerUrl = AuthService.devPortalUrl;
+  String _relayServerUrl = AuthService.defaultRelayUrl;
 
   @override
   void initState() {
