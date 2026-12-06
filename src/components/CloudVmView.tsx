@@ -853,17 +853,17 @@ export const CloudVmView: React.FC<CloudVmViewProps> = ({
 
           {/* Emulator Workspace Stage: Realistic Phone Bezel + LDPlayer-Style Side Control Rail */}
           <div
-            className={`relative bg-slate-950 flex flex-col sm:flex-row items-center justify-center gap-4 p-4 sm:p-6 overflow-auto ${
-              isFullscreen ? 'flex-1' : 'min-h-[640px]'
+            className={`relative bg-slate-950 flex flex-col sm:flex-row items-center justify-center gap-3 sm:gap-4 p-2.5 sm:p-6 overflow-x-hidden overflow-y-auto ${
+              isFullscreen ? 'flex-1' : 'min-h-[560px] sm:min-h-[640px]'
             }`}
           >
             {/* Realistic Android Phone / Tablet Chassis */}
             <div
-              className={`bg-neutral-900 border-[3px] border-neutral-700 shadow-2xl flex flex-col overflow-hidden transition-all duration-200 ${
-                devicePreset === 'fit' ? 'rounded-xl w-full' : 'rounded-[32px]'
+              className={`bg-neutral-900 border-[3px] border-neutral-700 shadow-2xl flex flex-col overflow-hidden transition-all duration-200 max-w-full ${
+                devicePreset === 'fit' ? 'rounded-xl w-full' : 'rounded-[28px] sm:rounded-[32px]'
               }`}
               style={{
-                width: screenDimensions.width,
+                width: `min(100%, ${screenDimensions.width})`,
                 maxWidth: screenDimensions.maxWidth,
               }}
             >
@@ -881,7 +881,7 @@ export const CloudVmView: React.FC<CloudVmViewProps> = ({
               {/* Live Android Display Viewport */}
               <div
                 className="bg-black relative flex items-center justify-center overflow-hidden"
-                style={{ height: screenDimensions.height }}
+                style={{ height: `min(72vh, ${screenDimensions.height})` }}
               >
                 {emulatorMode === 'instant' ? (
                   instantPoweredOn ? (

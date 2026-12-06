@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { Globe, Terminal, Server, Layers, Activity, ShieldCheck, ExternalLink, Copy, Check, X } from 'lucide-react';
+import { Globe, Terminal, Server, Layers, Smartphone, ShieldCheck, ExternalLink, Copy, Check, X } from 'lucide-react';
 import { Header } from './components/Header';
 import { DashboardView } from './components/DashboardView';
 import { ProfilesView } from './components/ProfilesView';
@@ -590,7 +590,7 @@ function AppContent() {
           />
 
           {/* Main Viewport */}
-          <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
+          <main className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-6 pb-24 lg:pb-6 overflow-x-clip">
         {activeTab === 'dashboard' && (
           <DashboardView
             profiles={profiles}
@@ -711,16 +711,16 @@ function AppContent() {
       {/* Native Mobile App Bottom Navigation Bar (Android / iOS Installed PWA) */}
       <nav
         aria-label="Mobile App Navigation"
-        className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 px-2 py-1.5"
+        className="lg:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 px-2 pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))]"
       >
         <div className="grid grid-cols-5 gap-1 max-w-lg mx-auto">
           {(
             [
+              { id: 'dashboard', label: 'VPN', icon: Layers },
               { id: 'webui', label: 'WebUI', icon: Globe },
               { id: 'terminal', label: 'Telnet', icon: Terminal },
-              { id: 'huawei-olt', label: 'Pro GUI', icon: Server },
-              { id: 'dashboard', label: 'VPN', icon: Layers },
-              { id: 'diagnostics', label: 'Ping', icon: Activity },
+              { id: 'huawei-olt', label: 'OLT GUI', icon: Server },
+              { id: 'cloud-vm', label: 'Emulator', icon: Smartphone },
             ] as const
           ).map((item) => {
             const Icon = item.icon;
@@ -730,12 +730,12 @@ function AppContent() {
                 key={item.id}
                 type="button"
                 onClick={() => setActiveTab(item.id)}
-                className={`flex flex-col items-center justify-center py-1.5 rounded-lg text-[10px] font-bold transition-colors cursor-pointer ${
+                className={`min-h-[48px] flex flex-col items-center justify-center py-1.5 rounded-xl text-[10px] font-bold transition-colors cursor-pointer ${
                   active ? 'bg-black text-white' : 'text-slate-700 hover:text-black hover:bg-slate-100'
                 }`}
               >
                 <Icon className="w-4 h-4 mb-0.5" />
-                <span>{item.label}</span>
+                <span className="truncate max-w-full px-0.5">{item.label}</span>
               </button>
             );
           })}

@@ -22,19 +22,19 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Set up Gradle 8.5
+      - name: Set up Gradle 8.11.1
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.5'
+          gradle-version: '8.11.1'
 
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.24.5'
+          flutter-version: '3.27.4'
           channel: 'stable'
           cache: true
 
-      - name: Bootstrap Gradle 8.5 Wrapper & Android Properties
+      - name: Bootstrap Gradle 8.11.1 Wrapper & Android Properties
         run: |
           set -euo pipefail
           mkdir -p android/gradle/wrapper
@@ -46,8 +46,9 @@ jobs:
           rm -rf /tmp/gw_init
           mkdir -p /tmp/gw_init
           touch /tmp/gw_init/settings.gradle
-          gradle -p /tmp/gw_init wrapper --gradle-version 8.5 --distribution-type all
+          gradle -p /tmp/gw_init wrapper --gradle-version 8.11.1 --distribution-type all
           cp /tmp/gw_init/gradle/wrapper/gradle-wrapper.jar android/gradle/wrapper/gradle-wrapper.jar
+          cp /tmp/gw_init/gradle/wrapper/gradle-wrapper.properties android/gradle/wrapper/gradle-wrapper.properties
           cp /tmp/gw_init/gradlew android/gradlew
           chmod +x android/gradlew
 
@@ -59,9 +60,11 @@ jobs:
           set -euo pipefail
           PUB_CACHE_DIR="${PUB_CACHE:-$HOME/.pub-cache}"
           if [ -d "$PUB_CACHE_DIR/hosted/pub.dev" ]; then
-            # Replace removed jcenter() calls in any older pub plugin build.gradle files
             find "$PUB_CACHE_DIR/hosted/pub.dev" -path "*/android/build.gradle" -type f -exec sed -i 's/jcenter()/mavenCentral()/g' {} + || true
           fi
+
+      - name: Verify Dart Code
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
 
       - name: Build Universal Release APK
         run: flutter build apk --release --no-tree-shake-icons

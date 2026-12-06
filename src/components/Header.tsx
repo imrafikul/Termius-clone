@@ -54,20 +54,20 @@ export const Header: React.FC<HeaderProps> = ({
 
   return (
     <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-slate-200">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
+      <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 h-14 sm:h-16 flex items-center justify-between gap-2 sm:gap-4">
         {/* Zone 1: Brand title */}
-        <div className="flex items-center gap-3 shrink-0">
-          <div className="w-9 h-9 rounded-lg bg-slate-100 border border-slate-300 flex items-center justify-center text-black shadow-xs">
-            <Network className="w-5 h-5" />
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0 shrink">
+          <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-slate-100 border border-slate-300 flex items-center justify-center text-black shadow-xs shrink-0">
+            <Network className="w-4 h-4 sm:w-5 sm:h-5" />
           </div>
           <button
             onClick={() => setActiveTab('dashboard')}
             className="text-left group cursor-pointer focus:outline-none min-w-0"
           >
-            <span className="text-sm sm:text-base font-bold text-black tracking-tight block leading-tight truncate max-w-[200px] sm:max-w-[260px] xl:max-w-none">
+            <span className="text-xs sm:text-base font-bold text-black tracking-tight block leading-tight truncate max-w-[140px] sm:max-w-[260px] xl:max-w-none">
               Universal WebUI for Network Engineer
             </span>
-            <span className="text-[10px] sm:text-[11px] text-slate-600 font-mono tracking-tight block truncate">
+            <span className="hidden sm:block text-[11px] text-slate-600 font-mono tracking-tight truncate">
               Multi-Vendor OLT · Router · Switch · Telnet/SSH
             </span>
           </button>
@@ -335,14 +335,14 @@ export const Header: React.FC<HeaderProps> = ({
                 )}
               </div>
 
-              {/* Always-visible 1-Tap Logout Button */}
+              {/* Always-visible 1-Tap Logout Button on tablet/desktop (mobile uses Account Popover) */}
               <button
                 onClick={() => {
                   setShowUserMenu(false);
                   logout();
                 }}
                 title="Account Logout"
-                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-red-700 border border-red-300 text-xs font-bold transition cursor-pointer whitespace-nowrap"
+                className="hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-red-700 border border-red-300 text-xs font-bold transition cursor-pointer whitespace-nowrap"
               >
                 <LogOut className="w-3.5 h-3.5" />
                 <span>Logout</span>
@@ -407,17 +407,20 @@ export const Header: React.FC<HeaderProps> = ({
             ) : isVpnConnected ? (
               <>
                 <Power className="w-3.5 h-3.5 text-emerald-600" />
-                <span>Disconnect VPN</span>
+                <span className="sm:hidden">VPN On</span>
+                <span className="hidden sm:inline">Disconnect VPN</span>
               </>
             ) : isGatewayReady ? (
               <>
                 <Power className="w-3.5 h-3.5 text-blue-700" />
-                <span>Jump-GW Active</span>
+                <span className="sm:hidden">GW</span>
+                <span className="hidden sm:inline">Jump-GW Active</span>
               </>
             ) : (
               <>
                 <Power className="w-3.5 h-3.5" />
-                <span>Connect VPN</span>
+                <span className="sm:hidden">VPN</span>
+                <span className="hidden sm:inline">Connect VPN</span>
               </>
             )}
           </button>
@@ -425,11 +428,11 @@ export const Header: React.FC<HeaderProps> = ({
       </div>
 
       {/* Mobile & Tablet Navigation Bar */}
-      <nav className="lg:hidden border-t border-slate-200 bg-slate-50 px-3 py-2 overflow-x-auto">
+      <nav className="lg:hidden border-t border-slate-200 bg-slate-50 px-3 py-1.5 overflow-x-auto no-scrollbar">
         <div className="flex items-center gap-1.5 min-w-max">
           <button
             onClick={() => setActiveTab('dashboard')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition-colors cursor-pointer flex items-center gap-1.5 border ${
+            className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition-colors cursor-pointer flex items-center gap-1.5 border ${
               activeTab === 'dashboard'
                 ? 'bg-black text-white border-black'
                 : 'bg-white text-black border-slate-300 hover:bg-slate-100'
@@ -441,7 +444,7 @@ export const Header: React.FC<HeaderProps> = ({
 
           <button
             onClick={() => setActiveTab('webui')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition-colors cursor-pointer flex items-center gap-1.5 border ${
+            className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition-colors cursor-pointer flex items-center gap-1.5 border ${
               activeTab === 'webui'
                 ? 'bg-black text-white border-black'
                 : 'bg-white text-black border-slate-300 hover:bg-slate-100'
@@ -453,26 +456,26 @@ export const Header: React.FC<HeaderProps> = ({
 
           <button
             onClick={() => setActiveTab('huawei-olt')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition-colors cursor-pointer flex items-center gap-1.5 border ${
+            className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition-colors cursor-pointer flex items-center gap-1.5 border ${
               activeTab === 'huawei-olt'
                 ? 'bg-black text-white border-black'
                 : 'bg-white text-black border-slate-300 hover:bg-slate-100'
             }`}
           >
             <Server className="w-3.5 h-3.5" />
-            <span>Huawei · MT · BDCOM · VSOL</span>
+            <span>OLT &amp; Router</span>
           </button>
 
           <button
             onClick={() => setActiveTab('cloud-vm')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition-colors cursor-pointer flex items-center gap-1.5 border ${
+            className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap transition-colors cursor-pointer flex items-center gap-1.5 border ${
               activeTab === 'cloud-vm'
                 ? 'bg-black text-white border-black'
                 : 'bg-white text-black border-slate-300 hover:bg-slate-100'
             }`}
           >
             <Smartphone className="w-3.5 h-3.5" />
-            <span>Android Emulator</span>
+            <span>Emulator</span>
           </button>
 
           <button
