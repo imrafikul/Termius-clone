@@ -56,6 +56,7 @@ class PPTPVpnService : VpnService() {
         const val EXTRA_MTU = "mtu"
         const val EXTRA_PROFILE_NAME = "profileName"
         const val EXTRA_SUBNETS = "targetSubnets"
+        const val EXTRA_FULL_TUNNEL = "fullTunnel"
 
         private const val CHANNEL_ID = "pptp_vpn_channel"
         private const val NOTIFICATION_ID = 2637
@@ -119,10 +120,11 @@ class PPTPVpnService : VpnService() {
                 val port = intent.getIntExtra(EXTRA_PORT, 1723)
                 val username = intent.getStringExtra(EXTRA_USERNAME) ?: ""
                 val password = intent.getStringExtra(EXTRA_PASSWORD) ?: ""
-                val mtu = intent.getIntExtra(EXTRA_MTU, 1360).coerceIn(1200, 1400)
+                val mtu = intent.getIntExtra(EXTRA_MTU, 1340).coerceIn(1200, 1360)
                 val profileName = intent.getStringExtra(EXTRA_PROFILE_NAME) ?: "VPN Tunnel"
+                val fullTunnel = intent.getBooleanExtra(EXTRA_FULL_TUNNEL, true)
                 val subnets = intent.getStringArrayListExtra(EXTRA_SUBNETS)
-                    ?: arrayListOf("192.168.88.0/24")
+                    ?: arrayListOf("0.0.0.0/0")
 
                 if (host.isEmpty()) {
                     emitStatus("ERROR", "Missing VPN Server Host/IP", error = "Host is empty")
@@ -130,7 +132,7 @@ class PPTPVpnService : VpnService() {
                 }
 
                 startForegroundWithNotification("Connecting (${protocol.uppercase()}) to $host...")
-                startTunnel(protocol, host, port, username, password, mtu, profileName, subnets)
+                startTunnel(protocol, host, port, username, password, mtu, profileName, subnets, fullTunnel)
                 return START_STICKY
             }
         }
@@ -145,7 +147,8 @@ class PPTPVpnService : VpnService() {
         password: String,
         mtu: Int,
         profileName: String,
-        subnets: List<String>
+        subnets: List<String>,
+        fullTunnel: Boolean
     ) {
         stopTunnelSilently()
         isRunning.set(true)
@@ -155,12 +158,12 @@ class PPTPVpnService : VpnService() {
                 when (protocol) {
                     "sstp" -> {
                         val sstpPort = if (port > 0 && port != 1723 && port != 1701) port else 443
-                        runSstpTunnel(host, sstpPort, username, password, mtu, profileName, subnets)
+                        runSstpTunnel(host, sstpPort, username, password, mtu, profileName, subnets, fullTunnel)
                     }
 
                     "l2tp" -> {
                         val l2tpPort = if (port > 0 && port != 1723 && port != 443) port else 1701
-                        runL2tpTunnel(host, l2tpPort, username, password, mtu, profileName, subnets)
+                        runL2tpTunnel(host, l2tpPort, username, password, mtu, profileName, subnets, fullTunnel)
                     }
 
                     else -> {
@@ -198,6 +201,7 @@ class PPTPVpnService : VpnService() {
                                     mtu = mtu,
                                     profileName = profileName,
                                     subnets = subnets,
+                                    fullTunnel = fullTunnel,
                                     throwOnConnectFail = true,
                                     connectTimeoutMs = 4500
                                 )
@@ -224,6 +228,7 @@ class PPTPVpnService : VpnService() {
                                     mtu = mtu,
                                     profileName = profileName,
                                     subnets = subnets,
+                                    fullTunnel = fullTunnel,
                                     throwOnConnectFail = true,
                                     handshakeTimeoutMs = 6000L
                                 )
@@ -372,6 +377,7 @@ class PPTPVpnService : VpnService() {
         mtu: Int,
         profileName: String,
         subnets: List<String>,
+        fullTunnel: Boolean = true,
         throwOnConnectFail: Boolean = true,
         connectTimeoutMs: Int = 8000
     ): Boolean {
@@ -521,6 +527,7 @@ class PPTPVpnService : VpnService() {
                         dnsIp = dnsIp,
                         mtu = mtu,
                         subnets = subnets,
+                        fullTunnel = fullTunnel,
                         onTunIpv4Packet = { ipPkt ->
                             val framed = ByteArray(4 + ipPkt.size)
                             framed[0] = 0xFF.toByte()
@@ -661,6 +668,7 @@ class PPTPVpnService : VpnService() {
         mtu: Int,
         profileName: String,
         subnets: List<String>,
+        fullTunnel: Boolean = true,
         throwOnConnectFail: Boolean = true,
         handshakeTimeoutMs: Long = 10000L
     ): Boolean {
@@ -747,6 +755,7 @@ class PPTPVpnService : VpnService() {
                         dnsIp = dnsIp,
                         mtu = mtu,
                         subnets = subnets,
+                        fullTunnel = fullTunnel,
                         onTunIpv4Packet = { ipPkt ->
                             val framed = ByteArray(4 + ipPkt.size)
                             framed[0] = 0xFF.toByte()
@@ -958,20 +967,38 @@ class PPTPVpnService : VpnService() {
         dnsIp: String,
         mtu: Int,
         subnets: List<String>,
+        fullTunnel: Boolean,
         onTunIpv4Packet: (ByteArray) -> Unit
     ): List<String> {
+        val effectiveMtu = mtu.coerceIn(1200, 1340)
+        val maxTcpMss = effectiveMtu - 40
+
         val builder = Builder()
             .setSession("Universal WebUI · $profileName")
-            .setMtu(mtu.coerceIn(1200, 1360))
+            .setMtu(effectiveMtu)
             .addAddress(clientIp, 32)
-            .addDnsServer(if (dnsIp.isNotEmpty() && dnsIp != "0.0.0.0") dnsIp else "1.1.1.1")
-            .addDnsServer("8.8.8.8")
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            builder.setMetered(false)
+        }
+
+        // Deduplicated DNS servers routed through VPN tunnel (prevents DNS leaks)
+        val dnsList = linkedSetOf<String>()
+        if (dnsIp.isNotEmpty() && dnsIp != "0.0.0.0") dnsList.add(dnsIp)
+        dnsList.add("1.1.1.1")
+        dnsList.add("8.8.8.8")
+        for (dns in dnsList) {
+            builder.addDnsServer(dns)
+        }
 
         val appliedRoutes = mutableListOf<String>()
-        val hasFull = subnets.any { it.trim() == "0.0.0.0/0" || it.trim() == "0.0.0.0" }
+        val hasFull = fullTunnel || subnets.any { it.trim() == "0.0.0.0/0" || it.trim() == "0.0.0.0" }
         if (hasFull) {
+            // Full-tunnel default route: routes ALL mobile internet traffic via MikroTik VPN
+            // so the mobile phone's Public IP changes to the MikroTik router's Public IP.
+            // Because AF_INET6 is NOT allowed/added, Android automatically prevents IPv6 leaks.
             builder.addRoute("0.0.0.0", 0)
-            appliedRoutes.add("0.0.0.0/0")
+            appliedRoutes.add("0.0.0.0/0 (Full Tunnel · Change Public IP)")
         } else {
             for (cidr in subnets) {
                 val parsed = parseCidr(cidr)
@@ -1012,7 +1039,9 @@ class PPTPVpnService : VpnService() {
                     if (len <= 0) break
                     // Forward IPv4 packets only (version nibble == 4)
                     if ((buf[0].toInt() ushr 4) == 4 && len >= 20) {
-                        onTunIpv4Packet(buf.copyOfRange(0, len))
+                        val pkt = buf.copyOfRange(0, len)
+                        clampTcpSynMss(pkt, maxTcpMss)
+                        onTunIpv4Packet(pkt)
                     }
                 }
             } catch (_: Exception) {
@@ -1025,10 +1054,85 @@ class PPTPVpnService : VpnService() {
         return appliedRoutes
     }
 
+    /**
+     * Clamps TCP SYN MSS option to [maxMss] (e.g. 1300) and recomputes TCP checksum so
+     * HTTPS sites & apps load smoothly over L2TP/SSTP mobile 4G/LTE without PMTUD stalls.
+     */
+    private fun clampTcpSynMss(pkt: ByteArray, maxMss: Int) {
+        if (pkt.size < 40) return
+        if ((pkt[9].toInt() and 0xFF) != 6) return // TCP only
+        val ihl = (pkt[0].toInt() and 0x0F) * 4
+        if (ihl < 20 || pkt.size < ihl + 20) return
+        val tcpFlags = pkt[ihl + 13].toInt() and 0xFF
+        if ((tcpFlags and 0x02) == 0) return // SYN only
+        val tcpHdrLen = ((pkt[ihl + 12].toInt() ushr 4) and 0x0F) * 4
+        if (tcpHdrLen <= 20 || ihl + tcpHdrLen > pkt.size) return
+
+        var pos = ihl + 20
+        val end = ihl + tcpHdrLen
+        var modified = false
+        while (pos < end) {
+            val kind = pkt[pos].toInt() and 0xFF
+            if (kind == 0) break // EOL
+            if (kind == 1) {
+                pos += 1 // NOP
+                continue
+            }
+            if (pos + 1 >= end) break
+            val optLen = pkt[pos + 1].toInt() and 0xFF
+            if (optLen < 2 || pos + optLen > end) break
+            if (kind == 2 && optLen == 4) {
+                val curMss = ((pkt[pos + 2].toInt() and 0xFF) shl 8) or (pkt[pos + 3].toInt() and 0xFF)
+                if (curMss > maxMss) {
+                    pkt[pos + 2] = ((maxMss ushr 8) and 0xFF).toByte()
+                    pkt[pos + 3] = (maxMss and 0xFF).toByte()
+                    modified = true
+                }
+                break
+            }
+            pos += optLen
+        }
+        if (!modified) return
+
+        // Recompute full IPv4 TCP checksum cleanly (alignment-independent)
+        val totalLen = ((pkt[2].toInt() and 0xFF) shl 8) or (pkt[3].toInt() and 0xFF)
+        val safeTotal = totalLen.coerceAtMost(pkt.size)
+        val tcpLen = safeTotal - ihl
+        if (tcpLen < 20) return
+
+        pkt[ihl + 16] = 0
+        pkt[ihl + 17] = 0
+
+        var sum = 0
+        // Pseudo-header: src IP (12..15), dst IP (16..19), proto (6), tcpLen
+        sum += ((pkt[12].toInt() and 0xFF) shl 8) or (pkt[13].toInt() and 0xFF)
+        sum += ((pkt[14].toInt() and 0xFF) shl 8) or (pkt[15].toInt() and 0xFF)
+        sum += ((pkt[16].toInt() and 0xFF) shl 8) or (pkt[17].toInt() and 0xFF)
+        sum += ((pkt[18].toInt() and 0xFF) shl 8) or (pkt[19].toInt() and 0xFF)
+        sum += 6
+        sum += tcpLen
+
+        var idx = ihl
+        while (idx + 1 < safeTotal) {
+            sum += ((pkt[idx].toInt() and 0xFF) shl 8) or (pkt[idx + 1].toInt() and 0xFF)
+            idx += 2
+        }
+        if (idx < safeTotal) {
+            sum += (pkt[idx].toInt() and 0xFF) shl 8
+        }
+        while ((sum ushr 16) != 0) {
+            sum = (sum and 0xFFFF) + (sum ushr 16)
+        }
+        val csum = sum.inv() and 0xFFFF
+        pkt[ihl + 16] = ((csum ushr 8) and 0xFF).toByte()
+        pkt[ihl + 17] = (csum and 0xFF).toByte()
+    }
+
     private fun writeToTun(ipv4Packet: ByteArray) {
         val out = tunOutStream ?: return
         if (ipv4Packet.size < 20) return
         try {
+            clampTcpSynMss(ipv4Packet, 1300)
             out.write(ipv4Packet)
         } catch (_: Exception) {}
     }
@@ -1398,7 +1502,10 @@ class PPTPVpnService : VpnService() {
 
                 4 -> { // Failure
                     val msg = String(body, Charsets.UTF_8).trim()
-                    onFatal("Authentication failed on MikroTik: ${msg.ifEmpty { "Wrong PPP username/password" }}")
+                    onFatal(
+                        "Authentication failed on MikroTik: ${msg.ifEmpty { "Wrong PPP username/password" }}\n" +
+                            "Tip: In MikroTik PPP -> Secrets, set service=any (not only pptp) and verify password."
+                    )
                 }
             }
         }

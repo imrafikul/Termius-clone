@@ -280,6 +280,7 @@ class MainActivity : FlutterActivity() {
             ?.filter { it.isNotEmpty() }
             ?: listOf("192.168.88.0/24")
 
+        val fullTunnel = (args["fullTunnel"] as? Boolean) ?: true
         val intent = Intent(this, PPTPVpnService::class.java).apply {
             action = PPTPVpnService.ACTION_START
             putExtra(PPTPVpnService.EXTRA_PROTOCOL, args["protocol"]?.toString()?.lowercase() ?: "pptp")
@@ -287,8 +288,9 @@ class MainActivity : FlutterActivity() {
             putExtra(PPTPVpnService.EXTRA_PORT, (args["port"] as? Number)?.toInt() ?: 1723)
             putExtra(PPTPVpnService.EXTRA_USERNAME, args["username"]?.toString() ?: "")
             putExtra(PPTPVpnService.EXTRA_PASSWORD, args["password"]?.toString() ?: "")
-            putExtra(PPTPVpnService.EXTRA_MTU, (args["mtu"] as? Number)?.toInt() ?: 1360)
+            putExtra(PPTPVpnService.EXTRA_MTU, (args["mtu"] as? Number)?.toInt() ?: 1340)
             putExtra(PPTPVpnService.EXTRA_PROFILE_NAME, args["profileName"]?.toString() ?: "VPN Tunnel")
+            putExtra(PPTPVpnService.EXTRA_FULL_TUNNEL, fullTunnel)
             putStringArrayListExtra(PPTPVpnService.EXTRA_SUBNETS, ArrayList(rawSubnets))
         }
 

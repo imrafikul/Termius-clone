@@ -1,3 +1,5 @@
+import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../models/pptp_profile.dart';
@@ -26,16 +28,66 @@ class _DashboardScreenState extends State<DashboardScreen> {
     message: 'Disconnected',
   );
   bool _isLoading = true;
-  // Default to Native Android VPN (real full-duplex SSTP/L2TP/PPTP-Auto tun0 engine)
+  // Default to Native Android VPN + Full Tunnel (0.0.0.0/0) so mobile Public IP changes to MikroTik IP
   bool _useCloudRelay = false;
+  bool _fullTunnel = true;
   String _selectedProtocol = 'pptp'; // 'pptp' (Auto), 'l2tp', 'sstp'
   String _relayServerUrl = AuthService.defaultRelayUrl;
+  String? _publicIp;
+  bool _checkingPublicIp = false;
+  bool _publicIpFailed = false;
 
   @override
   void initState() {
     super.initState();
     _loadData();
     _listenVpn();
+    _refreshPublicIp();
+  }
+
+  Future<void> _refreshPublicIp() async {
+    if (_checkingPublicIp) return;
+    if (mounted) {
+      setState(() {
+        _checkingPublicIp = true;
+        _publicIpFailed = false;
+      });
+    }
+    String? detected;
+    const endpoints = <String>[
+      'https://api.ipify.org',
+      'https://icanhazip.com',
+      'http://api.ipify.org',
+    ];
+    for (final ep in endpoints) {
+      final client = HttpClient()..connectionTimeout = const Duration(seconds: 6);
+      try {
+        final req = await client.getUrl(Uri.parse(ep));
+        req.headers.set(HttpHeaders.cacheControlHeader, 'no-cache');
+        final res = await req.close().timeout(const Duration(seconds: 7));
+        if (res.statusCode == 200) {
+          final text = (await res.transform(utf8.decoder).join()).trim();
+          if (RegExp(r'^\d{1,3}(\.\d{1,3}){3}$').hasMatch(text)) {
+            detected = text;
+            break;
+          }
+        }
+      } catch (_) {
+        // Try next endpoint
+      } finally {
+        client.close(force: true);
+      }
+    }
+    if (!mounted) return;
+    setState(() {
+      _checkingPublicIp = false;
+      if (detected != null) {
+        _publicIp = detected;
+        _publicIpFailed = false;
+      } else {
+        _publicIpFailed = true;
+      }
+    });
   }
 
   Future<void> _loadData() async {
@@ -66,10 +118,20 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   void _listenVpn() {
     _vpnService.statusStream.listen((status) {
+      final prevState = _vpnStatus.state;
       if (mounted) {
         setState(() {
           _vpnStatus = status;
         });
+        if (status.state == VpnState.connected && prevState != VpnState.connected) {
+          Future<void>.delayed(const Duration(milliseconds: 1500), () {
+            if (mounted) _refreshPublicIp();
+          });
+        } else if (status.state == VpnState.disconnected && prevState == VpnState.connected) {
+          Future<void>.delayed(const Duration(milliseconds: 1200), () {
+            if (mounted) _refreshPublicIp();
+          });
+        }
       }
     });
   }
@@ -135,7 +197,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
           }
         });
       } else {
-        await _vpnService.connect(profile, overrideProtocol: _selectedProtocol);
+        await _vpnService.connect(
+          profile,
+          overrideProtocol: _selectedProtocol,
+          fullTunnel: _fullTunnel,
+        );
       }
     }
   }
@@ -691,7 +757,151 @@ class _DashboardScreenState extends State<DashboardScreen> {
                         ),
                       ],
 
-                      const SizedBox(height: 10),
+                      const SizedBox(height: 8),
+                      // Routing Mode Switcher (Full Tunnel -> Change Public IP vs Split LAN Only)
+                      if (!_useCloudRelay) ...[
+                        Row(
+                          children: [
+                            Expanded(
+                              child: ChoiceChip(
+                                label: const Text(
+                                  'Full Tunnel (Change IP)',
+                                  style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700),
+                                ),
+                                selected: _fullTunnel,
+                                selectedColor: const Color(0xFF38BDF8),
+                                backgroundColor: const Color(0xFF1E293B),
+                                labelStyle: TextStyle(
+                                  color: _fullTunnel ? Colors.black : Colors.white70,
+                                ),
+                                onSelected: isConnected || isPending
+                                    ? null
+                                    : (_) => setState(() => _fullTunnel = true),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: ChoiceChip(
+                                label: const Text(
+                                  'Split LAN Only',
+                                  style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700),
+                                ),
+                                selected: !_fullTunnel,
+                                selectedColor: Colors.white,
+                                backgroundColor: const Color(0xFF1E293B),
+                                labelStyle: TextStyle(
+                                  color: !_fullTunnel ? Colors.black : Colors.white70,
+                                ),
+                                onSelected: isConnected || isPending
+                                    ? null
+                                    : (_) => setState(() => _fullTunnel = false),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 8),
+                      ],
+
+                      // Live Mobile Public IP Bar
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF0F172A),
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(
+                            color: isConnected && _fullTunnel
+                                ? const Color(0xFF10B981)
+                                : const Color(0xFF334155),
+                          ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Icon(
+                                  Icons.public,
+                                  size: 16,
+                                  color: isConnected && _fullTunnel
+                                      ? const Color(0xFF34D399)
+                                      : Colors.cyanAccent,
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    _checkingPublicIp
+                                        ? 'Checking Mobile Public IP...'
+                                        : (_publicIpFailed
+                                            ? 'Public IP unreachable (Check MikroTik NAT)'
+                                            : 'Mobile Public IP: ${_publicIp ?? "Unknown"}'),
+                                    style: TextStyle(
+                                      color: _publicIpFailed
+                                          ? Colors.amberAccent
+                                          : (isConnected && _fullTunnel
+                                              ? const Color(0xFF34D399)
+                                              : Colors.white),
+                                      fontFamily: 'monospace',
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                IconButton(
+                                  tooltip: 'Refresh Public IP',
+                                  padding: EdgeInsets.zero,
+                                  constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                                  icon: _checkingPublicIp
+                                      ? const SizedBox(
+                                          width: 13,
+                                          height: 13,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                            color: Colors.cyanAccent,
+                                          ),
+                                        )
+                                      : const Icon(Icons.refresh, size: 16, color: Colors.white70),
+                                  onPressed: _refreshPublicIp,
+                                ),
+                              ],
+                            ),
+                            if (isConnected && _fullTunnel && _publicIpFailed) ...[
+                              const SizedBox(height: 6),
+                              const Text(
+                                'Tunnel connected, but MikroTik needs srcnat masquerade for VPN pool internet access:',
+                                style: TextStyle(color: Colors.amberAccent, fontSize: 10),
+                              ),
+                              const SizedBox(height: 4),
+                              OutlinedButton.icon(
+                                style: OutlinedButton.styleFrom(
+                                  foregroundColor: Colors.amberAccent,
+                                  side: const BorderSide(color: Colors.amberAccent),
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                  minimumSize: Size.zero,
+                                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                ),
+                                icon: const Icon(Icons.copy, size: 13),
+                                label: const Text(
+                                  'Copy MikroTik NAT Masquerade CLI',
+                                  style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700),
+                                ),
+                                onPressed: () {
+                                  Clipboard.setData(const ClipboardData(
+                                    text: '/ip firewall nat add chain=srcnat action=masquerade comment="VPN-Mobile-Internet"',
+                                  ));
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(
+                                      content: Text('Copied MikroTik NAT rule! Paste into MikroTik Terminal.'),
+                                    ),
+                                  );
+                                },
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+
                       // Route Summary
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
@@ -707,7 +917,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
                               child: Text(
                                 isConnected && _vpnStatus.activeRoutes.isNotEmpty
                                     ? 'Active Routes: ${_vpnStatus.activeRoutes.join(", ")}'
-                                    : 'Route: ${active?.targetSubnet ?? "None"}',
+                                    : (_fullTunnel && !_useCloudRelay
+                                        ? 'Route: 0.0.0.0/0 (All Internet via VPN)'
+                                        : 'Route: ${active?.targetSubnet ?? "None"}'),
                                 style: const TextStyle(
                                   color: Colors.white70,
                                   fontFamily: 'monospace',

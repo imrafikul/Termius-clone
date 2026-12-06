@@ -116,10 +116,14 @@ class VpnService {
   }
 
   /// Initiates PPTP Auto / L2TP / SSTP VPN connection via native Android VpnService.
-  Future<bool> connect(PPTPProfile profile, {String? overrideProtocol}) async {
+  Future<bool> connect(
+    PPTPProfile profile, {
+    String? overrideProtocol,
+    bool fullTunnel = true,
+  }) async {
     try {
-      // Validate routing rule before sending to native
-      if (!profile.hasValidRoutingRules) {
+      // Validate routing rule before sending to native (fullTunnel always routes 0.0.0.0/0)
+      if (!fullTunnel && !profile.hasValidRoutingRules) {
         throw Exception(
             'Invalid routing configuration: No valid target subnets found.');
       }
@@ -131,7 +135,8 @@ class VpnService {
         'port': profile.port,
         'username': profile.username,
         'password': profile.password,
-        'targetSubnets': profile.sanitizedSubnets,
+        'targetSubnets': fullTunnel ? <String>['0.0.0.0/0'] : profile.sanitizedSubnets,
+        'fullTunnel': fullTunnel,
         'mtu': profile.mtu,
         'profileName': profile.ispName,
       };
