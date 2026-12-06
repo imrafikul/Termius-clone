@@ -18,6 +18,8 @@ class VpnStatusEvent {
   final String? gatewayIp;
   final List<String> activeRoutes;
   final String? error;
+  final int txPackets;
+  final int rxPackets;
 
   const VpnStatusEvent({
     required this.state,
@@ -26,6 +28,8 @@ class VpnStatusEvent {
     this.gatewayIp,
     this.activeRoutes = const [],
     this.error,
+    this.txPackets = 0,
+    this.rxPackets = 0,
   });
 
   factory VpnStatusEvent.fromMap(Map<dynamic, dynamic> map) {
@@ -61,6 +65,12 @@ class VpnStatusEvent {
       routes = routesRaw.map((e) => e.toString()).toList();
     }
 
+    int parseInt(dynamic v) {
+      if (v is int) return v;
+      if (v is num) return v.toInt();
+      return int.tryParse(v?.toString() ?? '') ?? 0;
+    }
+
     return VpnStatusEvent(
       state: state,
       message: map['message']?.toString() ?? '',
@@ -68,6 +78,8 @@ class VpnStatusEvent {
       gatewayIp: map['gatewayIp']?.toString(),
       activeRoutes: routes,
       error: map['error']?.toString(),
+      txPackets: parseInt(map['txPackets']),
+      rxPackets: parseInt(map['rxPackets']),
     );
   }
 }

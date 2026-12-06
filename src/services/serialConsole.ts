@@ -1,9 +1,13 @@
 import { TerminalVendor } from '../types/vpn';
+import { isWebUsbSupported, requestWebUsbSerialPort, WebUsbSerialPort } from './webUsbSerial';
+
+export { isWebUsbSupported };
 
 export type SerialParity = 'none' | 'even' | 'odd';
 export type SerialDataBits = 7 | 8;
 export type SerialStopBits = 1 | 2;
 export type SerialLineEnding = '\r' | '\r\n' | '\n';
+export type SerialTransportMode = 'auto' | 'serial' | 'webusb';
 
 export const BAUD_RATES = [9600, 19200, 38400, 57600, 115200, 230400] as const;
 
@@ -46,6 +50,7 @@ export interface SerialConnectParams {
   parity?: SerialParity;
   stopBits?: SerialStopBits;
   lineEnding?: SerialLineEnding;
+  mode?: SerialTransportMode;
   onData: (chunk: string) => void;
   onClose?: (reason?: string) => void;
   onError?: (message: string) => void;
@@ -56,6 +61,7 @@ export interface SerialConnectResult {
   id?: string;
   label?: string;
   chipName?: string;
+  transport?: 'COM (Web Serial)' | 'Direct USB (Driverless)';
   baudRate?: number;
   error?: string;
   isIframeBlocked?: boolean;
@@ -80,12 +86,13 @@ interface ActiveSerialSession {
 const USB_VENDOR_NAMES: Record<number, string> = {
   0x0403: 'FTDI USB-Serial',
   0x067b: 'Prolific PL2303',
-  0x1a86: 'WCH CH340/CH341',
+  0x1a86: 'WCH CH340/CH341/CH9102',
   0x10c4: 'Silicon Labs CP210x',
   0x05a6: 'Cisco USB Console',
   0x12d1: 'Huawei USB Console',
   0x2341: 'USB CDC Serial',
   0x04b4: 'Cypress USB-UART',
+  0x04d8: 'Microchip USB-UART',
 };
 
 export function getRecommendedBaudRate(vendor: TerminalVendor): number {
@@ -107,6 +114,12 @@ function getNavigatorSerial(): NavigatorSerialLike | null {
 }
 
 function describeUsbPort(port: SerialPortLike): { label: string; chipName: string } {
+  if (port instanceof WebUsbSerialPort) {
+    return {
+      chipName: port.chipLabel,
+      label: port.getProductLabel(),
+    };
+  }
   const info = typeof port.getInfo === 'function' ? port.getInfo() : {};
   const vid = info.usbVendorId;
   const pid = info.usbProductId;
@@ -138,23 +151,43 @@ class SerialConsoleManager {
   private encoder = new TextEncoder();
 
   async connect(params: SerialConnectParams): Promise<SerialConnectResult> {
+    const requestedMode: SerialTransportMode = params.mode ?? 'auto';
     const serial = getNavigatorSerial();
-    if (!serial) {
+    const hasWebUsb = isWebUsbSupported();
+
+    const useWebUsb =
+      requestedMode === 'webusb' ||
+      (requestedMode === 'auto' && !serial && hasWebUsb);
+
+    if (useWebUsb && !hasWebUsb) {
       return {
         ok: false,
         isUnsupported: true,
         error:
-          'Web Serial API is not supported in this browser. Use Google Chrome, Microsoft Edge, or Opera on Desktop (or the Android APK with USB-OTG Console Cable).',
+          'Direct Driverless WebUSB is not supported in this browser. Open in Google Chrome or Microsoft Edge on PC (or use the Android APK with built-in USB-OTG driver).',
+      };
+    }
+
+    if (!useWebUsb && !serial) {
+      return {
+        ok: false,
+        isUnsupported: true,
+        error:
+          'Web Serial & WebUSB APIs are not supported in this browser. Use Google Chrome, Microsoft Edge, or Opera on Desktop (or the Android APK with USB-OTG Console Cable).',
       };
     }
 
     let port: SerialPortLike;
     try {
-      port = await serial.requestPort();
+      port = useWebUsb ? await requestWebUsbSerialPort() : await serial!.requestPort();
     } catch (err: any) {
       const name = err?.name || '';
       const msg = String(err?.message || err || '');
-      if (name === 'NotFoundError' || msg.toLowerCase().includes('no port selected')) {
+      if (
+        name === 'NotFoundError' ||
+        msg.toLowerCase().includes('no port selected') ||
+        msg.toLowerCase().includes('no device selected')
+      ) {
         return {
           ok: false,
           isCancelled: true,
@@ -170,12 +203,12 @@ class SerialConsoleManager {
           ok: false,
           isIframeBlocked: true,
           error:
-            'Browser security blocks USB/COM Serial inside an embedded preview iframe. Open this app directly in a standalone Chrome/Edge tab (or installed PWA) to connect your physical Console Cable.',
+            'Browser security blocks USB/COM Serial inside an embedded preview iframe. Open this app directly in a standalone Chrome/Edge tab (or PC Desktop App) to connect your Console Cable.',
         };
       }
       return {
         ok: false,
-        error: msg || 'Failed to select serial COM port.',
+        error: msg || 'Failed to select USB / COM console cable.',
       };
     }
 
@@ -225,6 +258,7 @@ class SerialConsoleManager {
         id,
         label,
         chipName,
+        transport: useWebUsb ? 'Direct USB (Driverless)' : 'COM (Web Serial)',
         baudRate: params.baudRate,
       };
     } catch (err: any) {
@@ -233,12 +267,13 @@ class SerialConsoleManager {
       } catch {
         // Ignore cleanup close error
       }
-      const msg = String(err?.message || err || 'Failed to open COM port.');
+      const msg = String(err?.message || err || 'Failed to open Console Cable.');
+      const hint = useWebUsb
+        ? ' (If Windows already loaded a COM driver for this cable, click "Connect COM Port" instead! If no COM port exists, WebUSB claims the device directly without drivers.)'
+        : ' (If no COM port appears because Windows has no driver installed, click "Direct USB (No Driver)" instead! Or close PuTTY/TeraTerm if it holds this COM port.)';
       return {
         ok: false,
-        error: msg.includes('Failed to open')
-          ? `${msg} (Check if PuTTY, TeraTerm, or another app is holding this COM port.)`
-          : msg,
+        error: `${msg}${hint}`,
       };
     }
   }

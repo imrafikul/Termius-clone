@@ -23,6 +23,8 @@ class MainActivity : FlutterActivity() {
         private const val EVENT_CHANNEL = "com.pptpsolution.app/vpn_status"
         private const val BRIDGE_CHANNEL = "com.pptpsolution.app/app_bridge"
         private const val AUTH_LINK_CHANNEL = "com.pptpsolution.app/auth_links"
+        private const val USB_CONSOLE_CHANNEL = "com.pptpsolution.app/usb_console"
+        private const val USB_CONSOLE_EVENTS = "com.pptpsolution.app/usb_console_data"
         private const val VPN_PERMISSION_REQUEST_CODE = 10042
     }
 
@@ -32,6 +34,7 @@ class MainActivity : FlutterActivity() {
     private var pendingAuthLink: String? = null
     private var pendingStartArgs: Map<String, Any?>? = null
     private var pendingMethodResult: MethodChannel.Result? = null
+    private var usbConsoleBridge: UsbConsoleBridge? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -254,6 +257,31 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+
+        // Driverless All-Chip USB-OTG Serial Console Cable Engine
+        val bridge = usbConsoleBridge ?: UsbConsoleBridge(applicationContext).also { usbConsoleBridge = it }
+
+        EventChannel(flutterEngine.dartExecutor.binaryMessenger, USB_CONSOLE_EVENTS)
+            .setStreamHandler(object : EventChannel.StreamHandler {
+                override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                    bridge.setEventSink(events)
+                }
+
+                override fun onCancel(arguments: Any?) {
+                    bridge.setEventSink(null)
+                }
+            })
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, USB_CONSOLE_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                bridge.handleMethodCall(call, result)
+            }
+    }
+
+    override fun onDestroy() {
+        usbConsoleBridge?.dispose()
+        usbConsoleBridge = null
+        super.onDestroy()
     }
 
     @Suppress("DEPRECATION")

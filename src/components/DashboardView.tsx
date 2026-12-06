@@ -69,19 +69,33 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     reason: string;
   } | null>(null);
 
+  const refreshVisitorIp = async () => {
+    setRealVisitorIp('Checking...');
+    try {
+      const res = await fetchRealClientIp();
+      setRealVisitorIp(res.ip || 'Unavailable');
+    } catch {
+      setRealVisitorIp('Unavailable');
+    }
+  };
+
   useEffect(() => {
     let active = true;
-    fetchRealClientIp()
-      .then((res) => {
-        if (active) setRealVisitorIp(res.ip || 'Unavailable');
-      })
-      .catch(() => {
-        if (active) setRealVisitorIp('Unavailable');
-      });
+    const delayMs = connectionState === 'CONNECTED' ? 1600 : 250;
+    const timer = window.setTimeout(() => {
+      fetchRealClientIp()
+        .then((res) => {
+          if (active) setRealVisitorIp(res.ip || 'Unavailable');
+        })
+        .catch(() => {
+          if (active) setRealVisitorIp('Unavailable');
+        });
+    }, delayMs);
     return () => {
       active = false;
+      window.clearTimeout(timer);
     };
-  }, []);
+  }, [connectionState]);
 
   const isVpnConnected = connectionState === 'CONNECTED';
   const isGatewayReady = connectionState === 'GATEWAY_READY';
@@ -742,15 +756,41 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
             <div className="mt-4 space-y-3">
               <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
-                <div className="text-[10px] font-mono text-slate-600 mb-1">
-                  আপনার বর্তমান আসল পাবলিক আইপি (Detected):
+                <div className="text-[10px] font-mono text-slate-600 mb-1 flex items-center justify-between gap-2">
+                  <span>আপনার বর্তমান আসল পাবলিক আইপি (Detected):</span>
+                  <button
+                    type="button"
+                    onClick={() => void refreshVisitorIp()}
+                    className="text-[10px] font-bold text-black hover:underline cursor-pointer flex items-center gap-1"
+                    title="Re-check live Public IP"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    <span>Refresh IP</span>
+                  </button>
                 </div>
                 <div className="font-mono text-sm font-bold text-black break-all">
                   {realVisitorIp}
                 </div>
                 <div className="text-[10px] text-slate-600 font-sans mt-0.5">
-                  সরাসরি আপনার কানেকশন থেকে পাওয়া আসল আইপি
+                  {isVpnConnected && isFullTunnel
+                    ? 'Full Tunnel (0.0.0.0/0) চালু — পিসির পাবলিক আইপি MikroTik WAN IP দেখাবে'
+                    : 'সরাসরি আপনার কানেকশন থেকে পাওয়া আসল আইপি'}
                 </div>
+                {isVpnConnected && isFullTunnel && realVisitorIp === 'Unavailable' && (
+                  <div className="mt-2 p-2 rounded bg-amber-50 border border-amber-300 text-[10px] text-amber-950 space-y-1">
+                    <div className="font-bold">
+                      VPN কানেক্ট হয়েছে কিন্তু MikroTik-এ NAT Masquerade না থাকায় ইন্টারনেট পাচ্ছে না — MikroTik Terminal-এ এটি রান করুন:
+                    </div>
+                    <code className="block font-mono bg-white border border-amber-200 rounded p-1.5 select-all break-all text-black">
+                      {(() => {
+                        const ip = connectionStats.assignedTunnelIp || '';
+                        const parts = ip.split('.');
+                        const cidr = parts.length === 4 ? `${parts[0]}.${parts[1]}.${parts[2]}.0/24` : '10.0.0.0/8';
+                        return `/ip firewall nat add chain=srcnat src-address=${cidr} action=masquerade place-before=0 comment="VPN-Internet"; /ip firewall filter add chain=forward src-address=${cidr} action=accept place-before=0 comment="VPN-Forward"`;
+                      })()}
+                    </code>
+                  </div>
+                )}
               </div>
 
               <div
@@ -759,7 +799,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 }`}
               >
                 <div className="text-[10px] font-mono mb-1 flex items-center justify-between">
-                  <span>সার্ভার VPN টানেল (vpn0):</span>
+                  <span>সার্ভার VPN টানেল ({connectionStats.iface || 'vpn0'}):</span>
                   <span className={`text-[10px] font-bold ${isVpnConnected ? 'text-emerald-700' : 'text-red-700'}`}>
                     {isVpnConnected ? 'ONLINE ✓' : 'OFFLINE'}
                   </span>
@@ -772,7 +812,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 <div className="text-[10px] mt-1 font-sans text-slate-800">
                   {isVpnConnected
                     ? `✓ MikroTik /ppp active-এ Online! এখন MikroTik-এ লগইন ছাড়াই Private IP Ping, Traceroute ও Telnet করুন।`
-                    : 'L2TP/SSTP দিয়ে কানেক্ট করলে এখানে আসল Assigned PPP IP দেখাবে। আসল PPTP-র জন্য Android APK ব্যবহার করুন।'}
+                    : 'L2TP/SSTP দিয়ে কানেক্ট করলে এখানে আসল Assigned PPP IP দেখাবে। আসল PPTP-র জন্য Windows .exe বা Android APK ব্যবহার করুন।'}
                 </div>
               </div>
             </div>
@@ -783,10 +823,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               onClick={toggleActiveProfileRoutingMode}
               disabled={isVpnConnected || isPending}
               className="w-full py-2 px-3 rounded-lg text-xs font-bold font-mono transition flex items-center justify-center gap-2 cursor-pointer bg-slate-100 hover:bg-slate-200 text-black border border-slate-300 disabled:opacity-60"
-              title="Toggle Full Private LAN Routing vs Specific Split Subnets"
+              title="Toggle Full Tunnel (0.0.0.0/0 — Change Public IP) vs Custom Split Subnets"
             >
               <RefreshCw className="w-3.5 h-3.5" />
-              <span>Routes: {isFullTunnel ? 'All Private LANs (10/172/192)' : 'Custom Split Subnets'}</span>
+              <span>
+                Mode: {isFullTunnel ? 'Full Tunnel 0.0.0.0/0 (Change Public IP)' : 'Split Tunnel (LAN Only)'}
+              </span>
             </button>
           </div>
         </div>

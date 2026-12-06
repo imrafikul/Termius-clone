@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.IpPrefix
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -30,6 +31,7 @@ import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 import javax.net.ssl.SSLContext
@@ -105,6 +107,17 @@ class PPTPVpnService : VpnService() {
     private var workerThread: Thread? = null
     private var tunReaderThread: Thread? = null
     private val random = SecureRandom()
+    private val txPackets = AtomicLong(0)
+    private val rxPackets = AtomicLong(0)
+    private var lastStatsEmitMs = 0L
+    @Volatile
+    private var currentAssignedIp: String? = null
+    @Volatile
+    private var currentGatewayIp: String? = null
+    @Volatile
+    private var currentAppliedRoutes: List<String> = emptyList()
+    @Volatile
+    private var currentConnectedMsg: String = "VPN Connected"
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
@@ -391,9 +404,11 @@ class PPTPVpnService : VpnService() {
         val sslCtx = SSLContext.getInstance("TLS")
         sslCtx.init(null, trustAll, random)
 
+        val resolvedServerAddr = InetAddress.getByName(host)
         val rawSock = Socket()
         protect(rawSock)
-        rawSock.connect(InetSocketAddress(host, port), connectTimeoutMs)
+        rawSock.tcpNoDelay = true
+        rawSock.connect(InetSocketAddress(resolvedServerAddr, port), connectTimeoutMs)
         val sslSock = sslCtx.socketFactory.createSocket(rawSock, host, port, true) as SSLSocket
         sslSock.soTimeout = 8000
         sslSock.startHandshake()
@@ -522,6 +537,7 @@ class PPTPVpnService : VpnService() {
                     sendSstpCallConnected(hlak)
                     val appliedRoutes = openAndroidTunAndStartReader(
                         profileName = "$profileName (SSTP)",
+                        serverAddr = resolvedServerAddr,
                         clientIp = clientIp,
                         gatewayIp = gatewayIp,
                         dnsIp = dnsIp,
@@ -540,10 +556,14 @@ class PPTPVpnService : VpnService() {
                     )
                     stage = "UP"
                     tunnelUp = true
+                    currentAssignedIp = clientIp
+                    currentGatewayIp = gatewayIp
+                    currentAppliedRoutes = appliedRoutes
+                    currentConnectedMsg = "SSTP TLS VPN Connected · $clientIp -> $gatewayIp"
                     startForegroundWithNotification("Connected SSTP · $clientIp ($host)")
                     emitStatus(
                         status = "CONNECTED",
-                        message = "SSTP TLS VPN Connected · $clientIp -> $gatewayIp",
+                        message = currentConnectedMsg,
                         assignedIp = clientIp,
                         gatewayIp = gatewayIp,
                         routes = appliedRoutes
@@ -634,6 +654,9 @@ class PPTPVpnService : VpnService() {
                 if (stage == "PPP" || stage == "UP") {
                     ppp.tick()
                 }
+                if (stage == "UP") {
+                    maybeEmitPeriodicStats()
+                }
                 if (stage != "UP" && System.currentTimeMillis() - startMs > 18000L) {
                     fatalError = "SSTP PPP handshake timed out on $host:$port"
                 }
@@ -677,6 +700,10 @@ class PPTPVpnService : VpnService() {
         val remoteAddr = InetAddress.getByName(host)
         val udp = DatagramSocket()
         protect(udp)
+        try {
+            udp.receiveBufferSize = 512 * 1024
+            udp.sendBufferSize = 512 * 1024
+        } catch (_: Exception) {}
         udp.connect(remoteAddr, port)
         udp.soTimeout = 250
         activeUdpSocket = udp
@@ -750,6 +777,7 @@ class PPTPVpnService : VpnService() {
                 try {
                     val appliedRoutes = openAndroidTunAndStartReader(
                         profileName = "$profileName (L2TP)",
+                        serverAddr = remoteAddr,
                         clientIp = clientIp,
                         gatewayIp = gatewayIp,
                         dnsIp = dnsIp,
@@ -768,10 +796,14 @@ class PPTPVpnService : VpnService() {
                     )
                     stage = "UP"
                     tunnelUp = true
+                    currentAssignedIp = clientIp
+                    currentGatewayIp = gatewayIp
+                    currentAppliedRoutes = appliedRoutes
+                    currentConnectedMsg = "L2TPv2 VPN Connected · $clientIp -> $gatewayIp"
                     startForegroundWithNotification("Connected L2TP · $clientIp ($host)")
                     emitStatus(
                         status = "CONNECTED",
-                        message = "L2TPv2 VPN Connected · $clientIp -> $gatewayIp",
+                        message = currentConnectedMsg,
                         assignedIp = clientIp,
                         gatewayIp = gatewayIp,
                         routes = appliedRoutes
@@ -892,6 +924,9 @@ class PPTPVpnService : VpnService() {
                     }
                 } else if (stage == "PPP" || stage == "UP") {
                     ppp.tick()
+                    if (stage == "UP") {
+                        maybeEmitPeriodicStats()
+                    }
                     if (stage == "PPP" && now - startMs > 20000L) {
                         fatalError = "L2TP PPP handshake timed out on $host"
                     }
@@ -962,6 +997,7 @@ class PPTPVpnService : VpnService() {
 
     private fun openAndroidTunAndStartReader(
         profileName: String,
+        serverAddr: InetAddress,
         clientIp: String,
         gatewayIp: String,
         dnsIp: String,
@@ -970,6 +1006,10 @@ class PPTPVpnService : VpnService() {
         fullTunnel: Boolean,
         onTunIpv4Packet: (ByteArray) -> Unit
     ): List<String> {
+        txPackets.set(0)
+        rxPackets.set(0)
+        lastStatsEmitMs = System.currentTimeMillis()
+
         val effectiveMtu = mtu.coerceIn(1200, 1340)
         val maxTcpMss = effectiveMtu - 40
 
@@ -982,11 +1022,10 @@ class PPTPVpnService : VpnService() {
             builder.setMetered(false)
         }
 
-        // Deduplicated DNS servers routed through VPN tunnel (prevents DNS leaks)
-        val dnsList = linkedSetOf<String>()
+        // Put reliable public DNS (8.8.8.8 / 1.1.1.1) FIRST so Android never stalls
+        // if MikroTik advertises a local router IP with allow-remote-requests=no.
+        val dnsList = linkedSetOf("8.8.8.8", "1.1.1.1")
         if (dnsIp.isNotEmpty() && dnsIp != "0.0.0.0") dnsList.add(dnsIp)
-        dnsList.add("1.1.1.1")
-        dnsList.add("8.8.8.8")
         for (dns in dnsList) {
             builder.addDnsServer(dns)
         }
@@ -998,6 +1037,12 @@ class PPTPVpnService : VpnService() {
             // so the mobile phone's Public IP changes to the MikroTik router's Public IP.
             // Because AF_INET6 is NOT allowed/added, Android automatically prevents IPv6 leaks.
             builder.addRoute("0.0.0.0", 0)
+            // Exclude VPN server's own IP/32 on Android 13+ as extra protection against routing loops
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                try {
+                    builder.excludeRoute(IpPrefix(serverAddr, 32))
+                } catch (_: Exception) {}
+            }
             appliedRoutes.add("0.0.0.0/0 (Full Tunnel · Change Public IP)")
         } else {
             for (cidr in subnets) {
@@ -1041,6 +1086,7 @@ class PPTPVpnService : VpnService() {
                     if ((buf[0].toInt() ushr 4) == 4 && len >= 20) {
                         val pkt = buf.copyOfRange(0, len)
                         clampTcpSynMss(pkt, maxTcpMss)
+                        txPackets.incrementAndGet()
                         onTunIpv4Packet(pkt)
                     }
                 }
@@ -1134,7 +1180,21 @@ class PPTPVpnService : VpnService() {
         try {
             clampTcpSynMss(ipv4Packet, 1300)
             out.write(ipv4Packet)
+            rxPackets.incrementAndGet()
         } catch (_: Exception) {}
+    }
+
+    private fun maybeEmitPeriodicStats() {
+        val now = System.currentTimeMillis()
+        if (now - lastStatsEmitMs < 2000L) return
+        lastStatsEmitMs = now
+        emitStatus(
+            status = "CONNECTED",
+            message = currentConnectedMsg,
+            assignedIp = currentAssignedIp,
+            gatewayIp = currentGatewayIp,
+            routes = currentAppliedRoutes
+        )
     }
 
     // =========================================================================
@@ -1218,7 +1278,7 @@ class PPTPVpnService : VpnService() {
             lastLcpReqMs = System.currentTimeMillis()
             val opts = ByteArrayOutputStream()
             if (lcpSendMru) {
-                opts.write(byteArrayOf(1, 4, 0x05, 0x50)) // MRU 1360
+                opts.write(byteArrayOf(1, 4, 0x05, 0x3C)) // MRU 1340 (aligned with TUN MTU)
             }
             if (lcpSendMagic) {
                 val b = ByteBuffer.allocate(6).order(ByteOrder.BIG_ENDIAN).apply {
@@ -1859,7 +1919,9 @@ class PPTPVpnService : VpnService() {
             "assignedIp" to assignedIp,
             "gatewayIp" to gatewayIp,
             "routes" to routes,
-            "error" to error
+            "error" to error,
+            "txPackets" to txPackets.get(),
+            "rxPackets" to rxPackets.get()
         )
         lastStatusMap = map
         statusListener?.invoke(map)

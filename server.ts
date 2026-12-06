@@ -1063,9 +1063,20 @@ app.post('/api/vpn/connect', async (req: Request, res: Response) => {
         });
         pushVpnLog('AUTH', 'INFO', stdout.trim().split(/\r?\n/).slice(-2).join(' · ') || 'Connected via Windows RAS');
 
-        // Read REAL assigned VPN IPv4 from Windows network adapter
+        // Read REAL assigned VPN IPv4 and apply reliable DNS + conservative 1340 MTU in Full Tunnel mode
         let assignedIp = '';
         try {
+          const postConnectCmd = [
+            !useSplit
+              ? `Set-DnsClientServerAddress -InterfaceAlias '${WIN_VPN_NAME}' -ServerAddresses ('8.8.8.8','1.1.1.1') -ErrorAction SilentlyContinue`
+              : '',
+            !useSplit
+              ? `netsh interface ipv4 set subinterface "${WIN_VPN_NAME}" mtu=1340 store=active 2>$null | Out-Null`
+              : '',
+            `(Get-NetIPAddress -InterfaceAlias '${WIN_VPN_NAME}' -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty IPAddress)`,
+          ]
+            .filter(Boolean)
+            .join('; ');
           const { stdout: ipOut } = await execFileAsync(
             'powershell.exe',
             [
@@ -1074,23 +1085,24 @@ app.post('/api/vpn/connect', async (req: Request, res: Response) => {
               '-ExecutionPolicy',
               'Bypass',
               '-Command',
-              `(Get-NetIPAddress -InterfaceAlias '${WIN_VPN_NAME}' -AddressFamily IPv4 -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty IPAddress)`,
+              postConnectCmd,
             ],
-            { timeout: 6000 }
+            { timeout: 8000 }
           );
-          assignedIp = ipOut.trim();
+          assignedIp = ipOut.trim().split(/\r?\n/).pop()?.trim() || '';
         } catch {}
 
         realVpnState.status = 'CONNECTED';
         realVpnState.connectedAt = Date.now();
         realVpnState.clientIp = assignedIp || 'Assigned by MikroTik';
         realVpnState.gatewayIp = cleanHost;
+        realVpnState.dnsIp = !useSplit ? '8.8.8.8, 1.1.1.1' : '';
         realVpnState.iface = WIN_VPN_NAME;
-        realVpnState.routes = useSplit ? validCidrs : ['0.0.0.0/0 (Full Tunnel)'];
+        realVpnState.routes = useSplit ? validCidrs : ['0.0.0.0/0 (Full Tunnel · Public IP Changed)'];
         pushVpnLog(
           'TUN',
           'INFO',
-          `REAL Windows ${psTunnel} VPN ONLINE! IP: ${realVpnState.clientIp} · MikroTik /ppp active is LIVE.`
+          `REAL Windows ${psTunnel} VPN ONLINE! IP: ${realVpnState.clientIp}${!useSplit ? ' · Full Tunnel (0.0.0.0/0) + DNS 8.8.8.8/1.1.1.1 + MTU 1340' : ''} · MikroTik /ppp active is LIVE.`
         );
         return res.json({
           connected: true,

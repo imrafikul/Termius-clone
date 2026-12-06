@@ -41,10 +41,12 @@ import {
   BAUD_RATES,
   getRecommendedBaudRate,
   isWebSerialSupported,
+  isWebUsbSupported,
   SerialDataBits,
   SerialParity,
   SerialStopBits,
   SerialLineEnding,
+  SerialTransportMode,
 } from '../services/serialConsole';
 
 interface PendingCliHandoff {
@@ -565,7 +567,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
     }
   };
 
-  const handleConnectConsoleCable = async () => {
+  const handleConnectConsoleCable = async (mode: SerialTransportMode = 'auto') => {
     setConnectingSerial(true);
     const newId = `sess_serial_${Date.now()}`;
     const vendorLabel = snippetCategory;
@@ -575,6 +577,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
       parity: serialParity,
       stopBits: serialStopBits,
       lineEnding: serialLineEnding,
+      mode,
       onData: (chunk) => {
         setSessions((prev) =>
           prev.map((s) =>
@@ -664,7 +667,7 @@ export const TerminalView: React.FC<TerminalViewProps> = ({
         {
           id: `ser_open_1_${Date.now()}`,
           type: 'success',
-          text: `  [CONSOLE CABLE CONNECTED] ${result.label} · ${serialBaud} bps (${serialDataBits}-${parityLetter}-${serialStopBits})`,
+          text: `  [CONSOLE CABLE CONNECTED · ${result.transport || 'USB/COM'}] ${result.label} · ${serialBaud} bps (${serialDataBits}-${parityLetter}-${serialStopBits})`,
         },
         {
           id: `ser_open_2_${Date.now()}`,
@@ -1999,7 +2002,7 @@ end`,
 
           <span className="text-[11px] font-mono text-slate-600">
             {quickConnMode === 'console'
-              ? `RS-232 / USB-Serial (FTDI · PL2303 · CH340 · CP2102) · ${snippetCategory} default: ${getRecommendedBaudRate(snippetCategory)} bps`
+              ? `All Chips Driverless (FTDI · CH340/CH9102 · CP210x · PL2303 · Cisco/Huawei CDC) · ${snippetCategory}: ${getRecommendedBaudRate(snippetCategory)} bps`
               : 'Direct TCP Telnet (Port 23) — Router, Switch & OLT'}
           </span>
         </div>
@@ -2142,19 +2145,30 @@ end`,
               />
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
               <button
                 type="button"
                 disabled={connectingSerial}
-                onClick={handleConnectConsoleCable}
-                className="flex-1 lg:flex-none px-4 py-1.5 rounded-lg bg-black hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition"
+                onClick={() => handleConnectConsoleCable('serial')}
+                className="flex-1 lg:flex-none px-3.5 py-1.5 rounded-lg bg-black hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition"
+                title="Connect via OS COM / Serial port (standard USB-Serial)"
               >
                 <Usb className="w-3.5 h-3.5" />
-                <span>{connectingSerial ? 'Selecting COM Port...' : 'Connect Console Cable'}</span>
+                <span>{connectingSerial ? 'Connecting...' : 'Connect COM Port'}</span>
               </button>
-              {!isWebSerialSupported() && (
+              <button
+                type="button"
+                disabled={connectingSerial}
+                onClick={() => handleConnectConsoleCable('webusb')}
+                className="flex-1 lg:flex-none px-3.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition"
+                title="Driverless Direct USB Engine — built-in FTDI, CH340/CH9102, CP210x, PL2303, Cisco/Huawei CDC-ACM userspace driver"
+              >
+                <Usb className="w-3.5 h-3.5" />
+                <span>Direct USB (No Driver)</span>
+              </button>
+              {!isWebSerialSupported() && !isWebUsbSupported() && (
                 <span className="text-[11px] font-semibold text-amber-800">
-                  Chrome/Edge Desktop or Android USB-OTG required
+                  Chrome/Edge Desktop or Android APK required
                 </span>
               )}
             </div>

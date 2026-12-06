@@ -378,8 +378,9 @@ class _TerminalScreenState extends State<TerminalScreen> {
 
   Future<void> _showUsbConsoleSheet() async {
     final service = UsbSerialConsoleService();
-    final devices = await service.listDevices();
+    List<UsbConsoleDevice> devices = await service.listDevices();
     int baud = UsbSerialConsoleService.recommendedBaudRate(_selectedVendor);
+    bool scanning = false;
     if (!mounted) return;
 
     showModalBottomSheet(
@@ -397,13 +398,35 @@ class _TerminalScreenState extends State<TerminalScreen> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text(
-                    'USB-OTG Console Cable (RS-232 / COM)',
-                    style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w700),
+                  Row(
+                    children: [
+                      const Expanded(
+                        child: Text(
+                          'Driverless USB-OTG Console Cable',
+                          style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                      TextButton.icon(
+                        onPressed: scanning
+                            ? null
+                            : () async {
+                                setSheetState(() => scanning = true);
+                                final fresh = await service.listDevices();
+                                if (sheetCtx.mounted) {
+                                  setSheetState(() {
+                                    devices = fresh;
+                                    scanning = false;
+                                  });
+                                }
+                              },
+                        icon: const Icon(Icons.refresh, size: 16, color: Colors.cyanAccent),
+                        label: const Text('Scan', style: TextStyle(color: Colors.cyanAccent, fontSize: 12)),
+                      ),
+                    ],
                   ),
-                  const SizedBox(height: 6),
+                  const SizedBox(height: 4),
                   const Text(
-                    'Supports FTDI, PL2303, CH340, CP210x, Cisco & Huawei USB Console',
+                    'Zero extra driver needed · Built-in FTDI, CH340/CH341/CH9102, CP210x, PL2303, Cisco/Huawei & Universal CDC-ACM',
                     style: TextStyle(color: Colors.white60, fontSize: 11),
                   ),
                   const SizedBox(height: 12),
@@ -416,7 +439,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
                       labelStyle: TextStyle(color: Colors.white70),
                       border: OutlineInputBorder(),
                     ),
-                    items: const [9600, 19200, 38400, 57600, 115200]
+                    items: const [9600, 19200, 38400, 57600, 115200, 230400]
                         .map((b) => DropdownMenuItem(value: b, child: Text('$b bps')))
                         .toList(),
                     onChanged: (v) {
@@ -428,7 +451,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
                     const Padding(
                       padding: EdgeInsets.symmetric(vertical: 12),
                       child: Text(
-                        'No USB-OTG serial adapter detected. Plug in your FTDI/PL2303/CH340/CP2102 Console Cable via OTG and tap again.',
+                        'No USB-OTG console cable detected yet. Plug in your FTDI / CH340 / CP2102 / PL2303 / Type-C RJ45 cable via OTG (enable OTG in phone settings if needed), then tap Scan.',
                         style: TextStyle(color: Colors.amberAccent, fontSize: 12),
                       ),
                     )
@@ -438,12 +461,12 @@ class _TerminalScreenState extends State<TerminalScreen> {
                         contentPadding: EdgeInsets.zero,
                         leading: const Icon(Icons.usb, color: Colors.greenAccent),
                         title: Text(
-                          dev.productName ?? dev.manufacturerName ?? 'USB Serial Adapter',
-                          style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
+                          dev.productName,
+                          style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600, fontSize: 13),
                         ),
                         subtitle: Text(
-                          'VID: ${dev.vid} · PID: ${dev.pid} · $baud bps',
-                          style: const TextStyle(color: Colors.white54, fontSize: 11, fontFamily: 'monospace'),
+                          '${dev.chipFamily} · ${dev.vidHex}:${dev.pidHex} · $baud bps',
+                          style: const TextStyle(color: Colors.cyanAccent, fontSize: 11, fontFamily: 'monospace'),
                         ),
                         trailing: ElevatedButton(
                           onPressed: () async {
@@ -452,7 +475,7 @@ class _TerminalScreenState extends State<TerminalScreen> {
                             final session = ActiveSession(
                               id: 'serial_${DateTime.now().millisecondsSinceEpoch}',
                               name: '$_selectedVendor Console',
-                              host: dev.productName ?? 'USB-OTG',
+                              host: dev.chipFamily,
                               port: baud,
                               username: '',
                               password: '',
@@ -466,6 +489,9 @@ class _TerminalScreenState extends State<TerminalScreen> {
                               _sessions.add(session);
                               _activeSessionIndex = _sessions.length - 1;
                             });
+                            session.terminal.write(
+                              '\x1b[36m[*] Opening ${dev.productName} (${dev.chipFamily}) @ $baud bps 8-N-1 (Driverless)...\x1b[0m\r\n',
+                            );
                             final ok = await service.connect(
                               device: dev,
                               baudRate: baud,
@@ -482,10 +508,11 @@ class _TerminalScreenState extends State<TerminalScreen> {
                                 service.writeRaw(data);
                               };
                               session.terminal.write(
-                                '\x1b[32m[+] USB-OTG Console Cable Connected (${service.deviceName} @ $baud bps 8-N-1)\x1b[0m\r\n',
+                                '\x1b[32m[+] Driverless USB-OTG Console Connected (${service.deviceName} @ $baud bps 8-N-1)\x1b[0m\r\n',
                               );
                             } else {
-                              session.terminal.write('\x1b[31m[-] Failed to open USB-OTG serial port.\x1b[0m\r\n');
+                              final errDetail = service.lastError ?? 'Failed to open USB-OTG serial port.';
+                              session.terminal.write('\x1b[31m[-] $errDetail\x1b[0m\r\n');
                             }
                             if (mounted) setState(() {});
                           },
@@ -1198,6 +1225,41 @@ class _TerminalScreenState extends State<TerminalScreen> {
                       ),
                     ),
                   ),
+                  if (current != null &&
+                      current.protocol == TerminalProtocol.serial &&
+                      current.serialClient != null)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 3),
+                      child: InkWell(
+                        onTap: () async {
+                          final ok = await current.serialClient!.sendBreak(durationMs: 250);
+                          current.terminal.write(
+                            ok
+                                ? '\r\n\x1b[33m[*] RS-232 BREAK signal sent (250ms)\x1b[0m\r\n'
+                                : '\r\n\x1b[31m[!] BREAK failed on this adapter\x1b[0m\r\n',
+                          );
+                        },
+                        borderRadius: BorderRadius.circular(4),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: Colors.redAccent.withOpacity(0.18),
+                            borderRadius: BorderRadius.circular(4),
+                            border: Border.all(color: Colors.redAccent),
+                          ),
+                          alignment: Alignment.center,
+                          child: const Text(
+                            'BREAK',
+                            style: TextStyle(
+                              color: Colors.redAccent,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              fontFamily: 'monospace',
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
                   _shortcutButton('? Help', '?'),
                   _shortcutButton('Tab', '\t'),
                   _shortcutButton('Ctrl+C', '\x03'),

@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- FTDI (FT232R, FT232H, FT232RL, FT232RNL, FT2232, FT4232, FT231X) -->
+    <usb-device vendor-id="1027" />
+    <!-- WCH QinHeng (CH340, CH340C, CH340G, CH340K, CH341, CH9102, CH343, CH342, CH344) -->
+    <usb-device vendor-id="6790" />
+    <!-- Silicon Labs (CP2102, CP2102N, CP2104, CP2105, CP2108, CP2110) -->
+    <usb-device vendor-id="4292" />
+    <!-- Prolific (PL2303, PL2303HXA, PL2303TA, PL2303HXN, PL2303GL, PL2303GS, PL2303GC) -->
+    <usb-device vendor-id="1659" />
+    <!-- Cisco USB Console (0x05A6) -->
+    <usb-device vendor-id="1446" />
+    <!-- Huawei USB Console (0x12D1) -->
+    <usb-device vendor-id="4817" />
+    <!-- Cypress USB-UART (0x04B4) -->
+    <usb-device vendor-id="1204" />
+    <!-- Microchip MCP2200 / MCP2221 (0x04D8) -->
+    <usb-device vendor-id="1240" />
+    <!-- Arduino / Generic CDC-ACM (0x2341, 0x2A03) -->
+    <usb-device vendor-id="9025" />
+    <usb-device vendor-id="10755" />
+    <!-- Standard USB Communications Class (CDC-ACM — Universal Type-C RJ45, Juniper, Arista, MikroTik) -->
+    <usb-device class="2" />
+    <!-- Composite IAD CDC-ACM (0xEF / 0x02 / 0x01) -->
+    <usb-device class="239" subclass="2" protocol="1" />
+    <!-- Vendor-Specific USB Serial bridges (0xFF) -->
+    <usb-device class="255" />
+</resources>

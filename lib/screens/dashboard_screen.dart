@@ -865,33 +865,51 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                 ),
                               ],
                             ),
+                            if (isConnected) ...[
+                              const SizedBox(height: 4),
+                              Text(
+                                'Tunnel Traffic: TX ${_vpnStatus.txPackets} pkts · RX ${_vpnStatus.rxPackets} pkts',
+                                style: const TextStyle(
+                                  color: Colors.white60,
+                                  fontFamily: 'monospace',
+                                  fontSize: 10.5,
+                                ),
+                              ),
+                            ],
                             if (isConnected && _fullTunnel && _publicIpFailed) ...[
                               const SizedBox(height: 6),
                               const Text(
-                                'Tunnel connected, but MikroTik needs srcnat masquerade for VPN pool internet access:',
-                                style: TextStyle(color: Colors.amberAccent, fontSize: 10),
+                                'VPN কানেক্ট হয়েছে, কিন্তু MikroTik-এ VPN IP-এর জন্য NAT/Forward না থাকায় ইন্টারনেট পাচ্ছে না। নিচের কমান্ড MikroTik Terminal-এ দিন:',
+                                style: TextStyle(color: Colors.amberAccent, fontSize: 10.5, height: 1.35),
                               ),
-                              const SizedBox(height: 4),
+                              const SizedBox(height: 6),
                               OutlinedButton.icon(
                                 style: OutlinedButton.styleFrom(
                                   foregroundColor: Colors.amberAccent,
                                   side: const BorderSide(color: Colors.amberAccent),
-                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
                                   minimumSize: Size.zero,
                                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                                 ),
                                 icon: const Icon(Icons.copy, size: 13),
                                 label: const Text(
-                                  'Copy MikroTik NAT Masquerade CLI',
+                                  'Copy MikroTik Internet NAT Fix CLI',
                                   style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700),
                                 ),
                                 onPressed: () {
-                                  Clipboard.setData(const ClipboardData(
-                                    text: '/ip firewall nat add chain=srcnat action=masquerade comment="VPN-Mobile-Internet"',
-                                  ));
+                                  final ip = _vpnStatus.assignedIp ?? '';
+                                  final parts = ip.split('.');
+                                  final subnet = parts.length == 4
+                                      ? '${parts[0]}.${parts[1]}.${parts[2]}.0/24'
+                                      : '0.0.0.0/0';
+                                  final cli =
+                                      '/ip firewall nat add chain=srcnat src-address=$subnet action=masquerade place-before=0 comment="VPN-Mobile-Internet"\n'
+                                      '/ip firewall filter add chain=forward src-address=$subnet action=accept place-before=0 comment="Allow-VPN-Mobile"\n'
+                                      '/ip firewall filter add chain=forward dst-address=$subnet connection-state=established,related action=accept place-before=0 comment="Allow-VPN-Return"';
+                                  Clipboard.setData(ClipboardData(text: cli));
                                   ScaffoldMessenger.of(context).showSnackBar(
                                     const SnackBar(
-                                      content: Text('Copied MikroTik NAT rule! Paste into MikroTik Terminal.'),
+                                      content: Text('Copied MikroTik NAT + Forward CLI! Paste into MikroTik Terminal.'),
                                     ),
                                   );
                                 },
