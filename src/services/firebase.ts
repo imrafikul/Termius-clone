@@ -200,6 +200,38 @@ export async function signInWithGoogleForDesktopBridge(): Promise<{
   }
 }
 
+// Sign in with Google Popup and return Firebase user profile + ID token for Android APK deep-link bridge
+export async function signInWithGoogleForMobileBridge(): Promise<{
+  uid: string;
+  email: string;
+  displayName: string;
+  photoURL: string;
+  idToken: string;
+} | null> {
+  try {
+    const result = await signInWithPopup(auth, googleProvider);
+    const fbUser = result.user;
+    const idToken = await fbUser.getIdToken(true);
+    return {
+      uid: fbUser.uid,
+      email: fbUser.email || '',
+      displayName: fbUser.displayName || fbUser.email || 'Network Engineer',
+      photoURL: fbUser.photoURL || '',
+      idToken,
+    };
+  } catch (err: any) {
+    if (
+      err?.code === 'auth/popup-closed-by-user' ||
+      err?.code === 'auth/cancelled-popup-request' ||
+      err?.message?.includes('auth/popup-closed-by-user') ||
+      err?.message?.includes('cancelled-popup-request')
+    ) {
+      return null;
+    }
+    throw err;
+  }
+}
+
 // Complete Google Sign-in locally (e.g., Desktop App on http://localhost:3000) using OAuth tokens
 // from the authorized cloud domain via signInWithCredential (bypasses popup unauthorized-domain restriction).
 export async function signInWithGoogleCredential(

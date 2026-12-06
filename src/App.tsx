@@ -16,7 +16,7 @@ import { PWAUpdateToast } from './components/PWAUpdateToast';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { ConnectionState, ConnectionStats, NetworkLogEntry, VpnProfile, VpnProtocol } from './types/vpn';
 import { AuthProvider, useAuth } from './context/AuthContext';
-import { FIREBASE_PROJECT_ID, signInWithGoogleForDesktopBridge } from './services/firebase';
+import { FIREBASE_PROJECT_ID, signInWithGoogleForDesktopBridge, signInWithGoogleForMobileBridge } from './services/firebase';
 import {
   isPrivateIp,
   connectRealVpnTunnel,
@@ -46,6 +46,28 @@ function getSafeLocalhostCallbackOrigin(): string | null {
   return null;
 }
 
+function getSafeAndroidAuthCallback(): string | null {
+  if (typeof window === 'undefined') return null;
+  const params = new URLSearchParams(window.location.search);
+  const raw = params.get('android_auth_callback');
+  if (raw && raw.startsWith('universalwebui://auth')) {
+    return 'universalwebui://auth';
+  }
+  if (params.get('android_login') === '1') {
+    return 'universalwebui://auth';
+  }
+  return null;
+}
+
+function encodeBase64UrlUtf8(input: string): string {
+  const bytes = new TextEncoder().encode(input);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
 function AppContent() {
   const [activeTab, setActiveTab] = useState<'dashboard' | 'profiles' | 'terminal' | 'webui' | 'huawei-olt' | 'cloud-vm' | 'topology' | 'diagnostics' | 'source' | 'admin'>('dashboard');
   const [diagSubTab, setDiagSubTab] = useState<'ping' | 'speed-ping' | 'traceroute' | 'ports-telnet'>('ping');
@@ -73,8 +95,12 @@ function AppContent() {
   } = useAuth();
 
   const desktopAuthCallbackOrigin = useMemo(() => getSafeLocalhostCallbackOrigin(), []);
+  const androidAuthCallback = useMemo(() => getSafeAndroidAuthCallback(), []);
   const [bridgeBusy, setBridgeBusy] = useState(false);
   const [bridgeError, setBridgeError] = useState<string | null>(null);
+  const [androidDeepLink, setAndroidDeepLink] = useState<string | null>(null);
+  const [androidLoginCode, setAndroidLoginCode] = useState<string | null>(null);
+  const [copiedAndroidCode, setCopiedAndroidCode] = useState(false);
   const [copiedDomain, setCopiedDomain] = useState(false);
 
   const handleDesktopBridgeSignIn = async () => {
@@ -94,6 +120,37 @@ function AppContent() {
       if (tokens.idToken) hashParams.set('desktop_auth_id_token', tokens.idToken);
       if (tokens.accessToken) hashParams.set('desktop_auth_access_token', tokens.accessToken);
       window.location.href = `${desktopAuthCallbackOrigin}/#${hashParams.toString()}`;
+    } catch (err: unknown) {
+      setBridgeError(err instanceof Error ? err.message : String(err));
+      setBridgeBusy(false);
+    }
+  };
+
+  const handleAndroidBridgeSignIn = async () => {
+    if (!androidAuthCallback) return;
+    setBridgeBusy(true);
+    setBridgeError(null);
+    try {
+      const mobileAuth = await signInWithGoogleForMobileBridge();
+      if (!mobileAuth) {
+        setBridgeBusy(false);
+        return;
+      }
+      const payloadStr = encodeBase64UrlUtf8(
+        JSON.stringify({
+          uid: mobileAuth.uid,
+          email: mobileAuth.email,
+          name: mobileAuth.displayName,
+          photo: mobileAuth.photoURL,
+          token: mobileAuth.idToken,
+          ts: Date.now(),
+        })
+      );
+      const deepLink = `${androidAuthCallback}?payload=${encodeURIComponent(payloadStr)}`;
+      setAndroidLoginCode(payloadStr);
+      setAndroidDeepLink(deepLink);
+      setBridgeBusy(false);
+      window.location.href = deepLink;
     } catch (err: unknown) {
       setBridgeError(err instanceof Error ? err.message : String(err));
       setBridgeBusy(false);
@@ -416,6 +473,76 @@ function AppContent() {
       setOpenAddModalFlag(true);
     }
   };
+
+  if (androidAuthCallback) {
+    return (
+      <div className="min-h-screen bg-white text-black flex items-center justify-center p-4 font-sans">
+        <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xl space-y-4">
+          <div className="flex items-center gap-3">
+            <div className="p-2.5 rounded-xl bg-black text-white shrink-0">
+              <Smartphone className="w-6 h-6" />
+            </div>
+            <div>
+              <h1 className="text-base font-bold text-black">Android App Google Sign-In</h1>
+              <p className="text-xs text-slate-600">Universal WebUI for Network Engineer</p>
+            </div>
+          </div>
+
+          <p className="text-xs text-slate-700 leading-relaxed">
+            আপনার Android অ্যাপে Google Account লগইন করতে নিচের বাটনে ট্যাপ করুন। লগইন সফল হলে অটোমেটিক Android অ্যাপে ফিরে যাবে এবং আপনার ক্লাউড প্রোফাইল সিঙ্ক হবে।
+          </p>
+
+          {bridgeError && (
+            <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-800">
+              {bridgeError}
+            </div>
+          )}
+
+          {!androidDeepLink ? (
+            <button
+              type="button"
+              disabled={bridgeBusy}
+              onClick={handleAndroidBridgeSignIn}
+              className="w-full py-3 px-4 rounded-xl bg-black hover:bg-slate-800 disabled:opacity-60 text-white font-semibold text-sm transition cursor-pointer"
+            >
+              {bridgeBusy ? 'Signing in with Google...' : 'Login with Google Account'}
+            </button>
+          ) : (
+            <div className="space-y-2.5">
+              <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-900 font-medium">
+                Google Sign-In সফল হয়েছে! অ্যাপ অটো-ওপেন না হলে নিচের বাটনে ট্যাপ করুন।
+              </div>
+              <a
+                href={androidDeepLink}
+                className="w-full flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-black hover:bg-slate-800 text-white font-semibold text-sm transition"
+              >
+                <ExternalLink className="w-4 h-4" />
+                <span>Return to Android App</span>
+              </a>
+              {androidLoginCode && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard.writeText(androidLoginCode);
+                    setCopiedAndroidCode(true);
+                    setTimeout(() => setCopiedAndroidCode(false), 2000);
+                  }}
+                  className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 text-black font-semibold text-xs transition cursor-pointer"
+                >
+                  {copiedAndroidCode ? <Check className="w-4 h-4 text-emerald-700" /> : <Copy className="w-4 h-4" />}
+                  <span>{copiedAndroidCode ? 'Login Code Copied — Paste inside App' : 'Copy Login Code (Fallback)'}</span>
+                </button>
+              )}
+            </div>
+          )}
+
+          <p className="text-[11px] text-slate-500 text-center pt-1">
+            Secured by Google Firebase · t.me/merafikul
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   if (desktopAuthCallbackOrigin) {
     return (

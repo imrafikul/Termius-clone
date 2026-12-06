@@ -1,6 +1,9 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'models/pptp_profile.dart';
+import 'services/auth_service.dart';
+import 'screens/login_screen.dart';
 import 'screens/device_webui_screen.dart';
 import 'screens/terminal_screen.dart';
 import 'screens/command_notepad_screen.dart';
@@ -52,13 +55,101 @@ class UniversalNetworkWebUiApp extends StatelessWidget {
         ),
         fontFamily: 'Roboto',
       ),
-      home: const UniversalAppShell(),
+      home: const AuthGate(),
+    );
+  }
+}
+
+class AuthGate extends StatefulWidget {
+  const AuthGate({super.key});
+
+  @override
+  State<AuthGate> createState() => _AuthGateState();
+}
+
+class _AuthGateState extends State<AuthGate> {
+  final AuthService _auth = AuthService();
+  AppUser? _user;
+  bool _checking = true;
+  StreamSubscription<AppUser?>? _sub;
+
+  @override
+  void initState() {
+    super.initState();
+    _sub = _auth.userStream.listen((u) {
+      if (mounted) {
+        setState(() {
+          _user = u;
+          _checking = false;
+        });
+      }
+    });
+    _bootAuth();
+  }
+
+  Future<void> _bootAuth() async {
+    final user = await _auth.initialize();
+    if (mounted) {
+      setState(() {
+        _user = user;
+        _checking = false;
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _sub?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_checking) {
+      return const Scaffold(
+        backgroundColor: Colors.white,
+        body: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              CircularProgressIndicator(color: Colors.black, strokeWidth: 2.5),
+              SizedBox(height: 12),
+              Text(
+                'Checking Google Session...',
+                style: TextStyle(fontSize: 13, color: Colors.black54, fontWeight: FontWeight.w600),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    if (_user == null) {
+      return LoginScreen(
+        onSignedIn: () {
+          setState(() => _user = _auth.currentUser);
+        },
+      );
+    }
+
+    return UniversalAppShell(
+      user: _user!,
+      onLogout: () async {
+        await _auth.signOut();
+      },
     );
   }
 }
 
 class UniversalAppShell extends StatefulWidget {
-  const UniversalAppShell({super.key});
+  final AppUser user;
+  final Future<void> Function() onLogout;
+
+  const UniversalAppShell({
+    super.key,
+    required this.user,
+    required this.onLogout,
+  });
 
   @override
   State<UniversalAppShell> createState() => _UniversalAppShellState();
@@ -66,6 +157,7 @@ class UniversalAppShell extends StatefulWidget {
 
 class _UniversalAppShellState extends State<UniversalAppShell> {
   int _tabIndex = 0;
+  bool _syncing = false;
 
   late final PPTPProfile _defaultProfile = PPTPProfile(
     id: 'default_noc',
@@ -84,6 +176,23 @@ class _UniversalAppShellState extends State<UniversalAppShell> {
     mppeEnabled: true,
     createdAt: DateTime.now(),
   );
+
+  Future<void> _syncNow() async {
+    if (_syncing) return;
+    setState(() => _syncing = true);
+    final count = await AuthService().syncProfilesFromFirestore();
+    if (!mounted) return;
+    setState(() => _syncing = false);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          count > 0
+              ? 'Synced $count ISP profile(s) from your Google Cloud account'
+              : 'Cloud check complete (no new profiles found)',
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -104,9 +213,72 @@ class _UniversalAppShellState extends State<UniversalAppShell> {
 
     return Scaffold(
       backgroundColor: Colors.white,
-      body: IndexedStack(
-        index: _tabIndex,
-        children: pages,
+      body: SafeArea(
+        bottom: false,
+        child: Column(
+          children: [
+            // Compact Signed-in Google Account Strip with Sync & Logout
+            Container(
+              height: 44,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              decoration: const BoxDecoration(
+                color: Colors.white,
+                border: Border(bottom: BorderSide(color: Color(0xFFE2E8F0))),
+              ),
+              child: Row(
+                children: [
+                  CircleAvatar(
+                    radius: 13,
+                    backgroundColor: Colors.black,
+                    child: Text(
+                      widget.user.initials,
+                      style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w800),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      widget.user.email,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: Colors.black87),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Sync Cloud Profiles',
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                    icon: _syncing
+                        ? const SizedBox(
+                            width: 15,
+                            height: 15,
+                            child: CircularProgressIndicator(strokeWidth: 2, color: Colors.black),
+                          )
+                        : const Icon(Icons.cloud_sync_outlined, size: 19, color: Colors.black87),
+                    onPressed: _syncNow,
+                  ),
+                  TextButton.icon(
+                    onPressed: () => widget.onLogout(),
+                    style: TextButton.styleFrom(
+                      foregroundColor: const Color(0xFFDC2626),
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    icon: const Icon(Icons.logout, size: 15),
+                    label: const Text('Logout', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700)),
+                  ),
+                ],
+              ),
+            ),
+            Expanded(
+              child: IndexedStack(
+                index: _tabIndex,
+                children: pages,
+              ),
+            ),
+          ],
+        ),
       ),
       bottomNavigationBar: NavigationBar(
         selectedIndex: _tabIndex,

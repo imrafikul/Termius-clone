@@ -2,10 +2,13 @@ package com.pptpsolution.app
 
 import android.app.Activity
 import android.content.Intent
+import android.net.Uri
 import android.net.VpnService
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
@@ -15,16 +18,101 @@ class MainActivity : FlutterActivity() {
     companion object {
         private const val METHOD_CHANNEL = "com.pptpsolution.app/vpn_control"
         private const val EVENT_CHANNEL = "com.pptpsolution.app/vpn_status"
+        private const val BRIDGE_CHANNEL = "com.pptpsolution.app/app_bridge"
+        private const val AUTH_LINK_CHANNEL = "com.pptpsolution.app/auth_links"
         private const val VPN_PERMISSION_REQUEST_CODE = 10042
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var eventSink: EventChannel.EventSink? = null
+    private var authLinkSink: EventChannel.EventSink? = null
+    private var pendingAuthLink: String? = null
     private var pendingStartArgs: Map<String, Any?>? = null
     private var pendingMethodResult: MethodChannel.Result? = null
 
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        captureAuthIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        captureAuthIntent(intent)
+    }
+
+    private fun captureAuthIntent(intent: Intent?) {
+        val data = intent?.data ?: return
+        if (data.scheme == "universalwebui" && data.host == "auth") {
+            val link = data.toString()
+            pendingAuthLink = link
+            mainHandler.post {
+                authLinkSink?.success(link)
+            }
+        }
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+
+        EventChannel(flutterEngine.dartExecutor.binaryMessenger, AUTH_LINK_CHANNEL)
+            .setStreamHandler(object : EventChannel.StreamHandler {
+                override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                    authLinkSink = events
+                    val link = pendingAuthLink
+                    if (link != null) {
+                        mainHandler.post {
+                            authLinkSink?.success(link)
+                        }
+                    }
+                }
+
+                override fun onCancel(arguments: Any?) {
+                    authLinkSink = null
+                }
+            })
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, BRIDGE_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "openExternalUrl" -> {
+                        val url = call.argument<String>("url")
+                        if (url.isNullOrBlank()) {
+                            result.error("INVALID_URL", "Missing URL", null)
+                            return@setMethodCallHandler
+                        }
+                        try {
+                            val browseIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(browseIntent)
+                            result.success(true)
+                        } catch (e: Exception) {
+                            result.error("OPEN_URL_FAILED", e.message ?: "Could not open browser", null)
+                        }
+                    }
+
+                    "openAndroidVpnSettings" -> {
+                        try {
+                            val settingsIntent = Intent(Settings.ACTION_VPN_SETTINGS).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(settingsIntent)
+                            result.success(true)
+                        } catch (e: Exception) {
+                            result.error("VPN_SETTINGS_FAILED", e.message ?: "Could not open VPN settings", null)
+                        }
+                    }
+
+                    "consumeInitialAuthLink" -> {
+                        val link = pendingAuthLink
+                        pendingAuthLink = null
+                        result.success(link)
+                    }
+
+                    else -> result.notImplemented()
+                }
+            }
 
         EventChannel(flutterEngine.dartExecutor.binaryMessenger, EVENT_CHANNEL)
             .setStreamHandler(object : EventChannel.StreamHandler {

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../models/pptp_profile.dart';
+import '../services/auth_service.dart';
 import '../services/storage_service.dart';
 import '../services/vpn_service.dart';
 import 'terminal_screen.dart';
@@ -15,6 +16,7 @@ class DashboardScreen extends StatefulWidget {
 class _DashboardScreenState extends State<DashboardScreen> {
   final StorageService _storageService = StorageService();
   final VpnService _vpnService = VpnService();
+  final AuthService _authService = AuthService();
 
   List<PPTPProfile> _profiles = [];
   String? _activeProfileId;
@@ -23,6 +25,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
     message: 'Disconnected',
   );
   bool _isLoading = true;
+  bool _useCloudRelay = true;
+  String _relayServerUrl = AuthService.defaultPortalUrl;
 
   @override
   void initState() {
@@ -34,9 +38,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
   Future<void> _loadData() async {
     final profiles = await _storageService.getProfiles();
     final activeId = await _storageService.getActiveProfileId();
+    final relayUrl = await _authService.getRelayServerUrl();
+    if (!mounted) return;
     setState(() {
       _profiles = profiles;
       _activeProfileId = activeId ?? (profiles.isNotEmpty ? profiles.first.id : null);
+      _relayServerUrl = relayUrl;
       _isLoading = false;
     });
   }
@@ -63,14 +70,88 @@ class _DashboardScreenState extends State<DashboardScreen> {
     if (_vpnStatus.state == VpnState.connected ||
         _vpnStatus.state == VpnState.connecting ||
         _vpnStatus.state == VpnState.authenticating) {
-      await _vpnService.disconnect();
+      if (_useCloudRelay) {
+        await _authService.disconnectViaCloudRelay(customServerUrl: _relayServerUrl);
+        if (mounted) {
+          setState(() {
+            _vpnStatus = const VpnStatusEvent(
+              state: VpnState.disconnected,
+              message: 'Cloud Relay PPTP Disconnected',
+            );
+          });
+        }
+      } else {
+        await _vpnService.disconnect();
+      }
     } else {
       await _storageService.setActiveProfileId(profile.id);
       setState(() {
         _activeProfileId = profile.id;
       });
-      await _vpnService.connect(profile);
+      if (_useCloudRelay) {
+        setState(() {
+          _vpnStatus = VpnStatusEvent(
+            state: VpnState.connecting,
+            message: 'Dialing PPTP ${profile.host}:${profile.port} via Cloud/VPS Relay...',
+          );
+        });
+        final res = await _authService.connectViaCloudRelay(
+          profile,
+          customServerUrl: _relayServerUrl,
+        );
+        if (!mounted) return;
+        setState(() {
+          if (res.connected || res.gatewayReady) {
+            _vpnStatus = VpnStatusEvent(
+              state: VpnState.connected,
+              message: res.message,
+              assignedIp: res.assignedIp,
+              gatewayIp: profile.host,
+            );
+          } else {
+            _vpnStatus = VpnStatusEvent(
+              state: VpnState.error,
+              message: res.message,
+              error: res.error,
+            );
+          }
+        });
+      } else {
+        await _vpnService.connect(profile);
+      }
     }
+  }
+
+  void _editRelayServerDialog() {
+    final ctrl = TextEditingController(text: _relayServerUrl);
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF0F172A),
+        title: const Text(
+          'Cloud / VPS Relay Server URL',
+          style: TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w700),
+        ),
+        content: TextField(
+          controller: ctrl,
+          style: const TextStyle(color: Colors.white, fontFamily: 'monospace', fontSize: 12),
+          decoration: _inputDecoration('Server Base URL', 'https://your-vps-or-webui-url'),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(backgroundColor: Colors.cyanAccent, foregroundColor: Colors.black),
+            onPressed: () async {
+              await _authService.setRelayServerUrl(ctrl.text);
+              final updated = await _authService.getRelayServerUrl();
+              if (mounted) setState(() => _relayServerUrl = updated);
+              if (ctx.mounted) Navigator.pop(ctx);
+            },
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
   }
 
   void _showAddEditProfileDialog([PPTPProfile? existing]) {
@@ -129,7 +210,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                         ],
                       ),
                       const SizedBox(height: 16),
-                      // Split Tunneling Warning Notice
+                      // Tunnel Routing Notice
                       Container(
                         padding: const EdgeInsets.all(12),
                         decoration: BoxDecoration(
@@ -143,7 +224,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                             SizedBox(width: 10),
                             Expanded(
                               child: Text(
-                                'Split-Tunneling Active: 0.0.0.0/0 is strictly forbidden. Enter ONLY private subnets.',
+                                'Supports both Split-Tunnel private CIDRs (e.g. 192.168.88.0/24) and Full VPN (0.0.0.0/0).',
                                 style: TextStyle(color: Colors.white70, fontSize: 12),
                               ),
                             ),
@@ -217,10 +298,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       TextFormField(
                         controller: subnetCtrl,
                         style: const TextStyle(color: Colors.white, fontFamily: 'monospace'),
-                        decoration: _inputDecoration('Target Subnets (CIDRs)', '192.168.88.0/24, 10.0.0.0/8'),
+                        decoration: _inputDecoration('Target Subnets (CIDRs or 0.0.0.0/0)', '0.0.0.0/0 or 192.168.88.0/24'),
                         validator: (v) {
-                          if (v == null || v.isEmpty) return 'Subnet required';
-                          if (v.contains('0.0.0.0/0')) return '0.0.0.0/0 violates split tunneling';
+                          if (v == null || v.trim().isEmpty) return 'Subnet required';
                           return null;
                         },
                       ),
@@ -385,6 +465,19 @@ class _DashboardScreenState extends State<DashboardScreen> {
         ),
         actions: [
           IconButton(
+            icon: const Icon(Icons.cloud_download_outlined, color: Colors.white70),
+            tooltip: 'Sync Cloud Profiles',
+            onPressed: () async {
+              final count = await _authService.syncProfilesFromFirestore();
+              await _loadData();
+              if (mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(content: Text(count > 0 ? 'Synced $count profile(s) from Cloud' : 'Profiles up to date')),
+                );
+              }
+            },
+          ),
+          IconButton(
             icon: const Icon(Icons.add_circle_outline, color: Colors.cyanAccent),
             tooltip: 'Add Profile',
             onPressed: () => _showAddEditProfileDialog(),
@@ -460,7 +553,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                         style: const TextStyle(color: Colors.white60, fontSize: 13),
                       ),
                       const SizedBox(height: 12),
-                      // Split Tunneling Route Summary
+                      // Routing Summary + Engine Mode Toggle
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                         decoration: BoxDecoration(
@@ -473,7 +566,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                             const SizedBox(width: 8),
                             Expanded(
                               child: Text(
-                                'Split Subnets: ${active?.targetSubnet ?? "None"}',
+                                'Route: ${active?.targetSubnet ?? "None"} · ${_useCloudRelay ? "Cloud/VPS Relay" : "Local Android"}',
                                 style: const TextStyle(
                                   color: Colors.white70,
                                   fontFamily: 'monospace',
@@ -485,6 +578,108 @@ class _DashboardScreenState extends State<DashboardScreen> {
                           ],
                         ),
                       ),
+                      const SizedBox(height: 10),
+                      // Engine Mode Switcher (Cloud/VPS Relay vs Android Local)
+                      Row(
+                        children: [
+                          Expanded(
+                            child: ChoiceChip(
+                              label: const Text('Cloud/VPS PPTP Relay', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700)),
+                              selected: _useCloudRelay,
+                              selectedColor: Colors.cyanAccent,
+                              backgroundColor: const Color(0xFF1E293B),
+                              labelStyle: TextStyle(color: _useCloudRelay ? Colors.black : Colors.white70),
+                              onSelected: (_) => setState(() => _useCloudRelay = true),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: ChoiceChip(
+                              label: const Text('Android Local', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700)),
+                              selected: !_useCloudRelay,
+                              selectedColor: Colors.amberAccent,
+                              backgroundColor: const Color(0xFF1E293B),
+                              labelStyle: TextStyle(color: !_useCloudRelay ? Colors.black : Colors.white70),
+                              onSelected: (_) => setState(() => _useCloudRelay = false),
+                            ),
+                          ),
+                        ],
+                      ),
+                      if (_useCloudRelay) ...[
+                        const SizedBox(height: 6),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                'Relay: $_relayServerUrl',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(color: Colors.white54, fontFamily: 'monospace', fontSize: 10),
+                              ),
+                            ),
+                            TextButton(
+                              onPressed: _editRelayServerDialog,
+                              style: TextButton.styleFrom(
+                                foregroundColor: Colors.cyanAccent,
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                minimumSize: Size.zero,
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              ),
+                              child: const Text('Edit VPS', style: TextStyle(fontSize: 11)),
+                            ),
+                          ],
+                        ),
+                      ] else ...[
+                        const SizedBox(height: 6),
+                        Row(
+                          children: [
+                            const Expanded(
+                              child: Text(
+                                'Android 12+ blocks raw GRE (Proto 47) for non-root apps. Use Cloud/VPS Relay or SSTP.',
+                                style: TextStyle(color: Colors.amberAccent, fontSize: 10),
+                              ),
+                            ),
+                            TextButton(
+                              onPressed: () => _authService.openAndroidVpnSettings(),
+                              style: TextButton.styleFrom(
+                                foregroundColor: Colors.cyanAccent,
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                minimumSize: Size.zero,
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              ),
+                              child: const Text('VPN Settings', style: TextStyle(fontSize: 11)),
+                            ),
+                          ],
+                        ),
+                      ],
+                      if (_vpnStatus.message.isNotEmpty || _vpnStatus.error != null) ...[
+                        const SizedBox(height: 8),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(9),
+                          decoration: BoxDecoration(
+                            color: _vpnStatus.state == VpnState.error
+                                ? const Color(0xFF450A0A)
+                                : const Color(0xFF0F172A),
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(
+                              color: _vpnStatus.state == VpnState.error
+                                  ? const Color(0xFFEF4444)
+                                  : const Color(0xFF334155),
+                            ),
+                          ),
+                          child: Text(
+                            _vpnStatus.error != null && _vpnStatus.error!.isNotEmpty
+                                ? '${_vpnStatus.message}\n${_vpnStatus.error}'
+                                : _vpnStatus.message,
+                            style: TextStyle(
+                              color: _vpnStatus.state == VpnState.error ? Colors.redAccent : Colors.white70,
+                              fontFamily: 'monospace',
+                              fontSize: 11,
+                            ),
+                          ),
+                        ),
+                      ],
                       const SizedBox(height: 16),
                       // Action buttons
                       Row(
