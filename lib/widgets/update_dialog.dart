@@ -175,6 +175,15 @@ class _AppUpdateDialogState extends State<_AppUpdateDialog> {
                 height: 1.45,
               ),
             ),
+            const SizedBox(height: 6),
+            const Text(
+              'নোট: পুরোনো ভার্সন থেকে প্রথমবার আপডেটে "Package conflict" দেখালে শুধু একবার পুরোনো অ্যাপ Uninstall করে নতুন APK ইনস্টল করুন — এরপর থেকে সব আপডেট সরাসরি ১ ক্লিকেই হবে।',
+              style: TextStyle(
+                fontSize: 11,
+                color: Color(0xFF64748B),
+                height: 1.35,
+              ),
+            ),
             if (info.notes.isNotEmpty) ...[
               const SizedBox(height: 10),
               Container(

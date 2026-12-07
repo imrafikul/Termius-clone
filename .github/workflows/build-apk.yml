@@ -34,11 +34,11 @@ jobs:
           channel: 'stable'
           cache: true
 
-      - name: Cache Consistent Android Signing Keystore (for In-Place Auto-Updates)
-        uses: actions/cache@v4
-        with:
-          path: ~/.android/debug.keystore
-          key: universal-webui-android-keystore-v1
+      - name: Verify Permanent Android Release Signing Keystore
+        run: |
+          set -euo pipefail
+          test -f android/app/release-signing.p12
+          keytool -list -v -keystore android/app/release-signing.p12 -storetype PKCS12 -storepass android | grep -E "Alias name:|SHA256:"
 
       - name: Bootstrap Gradle 8.11.1 Wrapper & Android Properties
         run: |

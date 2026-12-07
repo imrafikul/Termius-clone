@@ -107,6 +107,7 @@ class PPTPVpnService : VpnService() {
     private var workerThread: Thread? = null
     private var tunReaderThread: Thread? = null
     private val random = SecureRandom()
+    private val tunWriteLock = Any()
     private val txPackets = AtomicLong(0)
     private val rxPackets = AtomicLong(0)
     private var lastStatsEmitMs = 0L
@@ -841,19 +842,25 @@ class PPTPVpnService : VpnService() {
                         val isCtrl = (flags and 0x8000) != 0
                         if (!isCtrl) {
                             var pos = 2
-                            if ((flags and 0x4000) != 0) pos += 2
+                            var dataEnd = pkt.size
+                            if ((flags and 0x4000) != 0) {
+                                if (pkt.size >= 4) {
+                                    dataEnd = readU16(pkt, 2).coerceAtMost(pkt.size)
+                                }
+                                pos += 2
+                            }
                             pos += 4 // TID + SID
                             if ((flags and 0x0800) != 0) pos += 4
                             if ((flags and 0x0200) != 0) {
-                                if (pos + 2 <= pkt.size) {
+                                if (pos + 2 <= dataEnd) {
                                     val offSz = readU16(pkt, pos)
                                     pos += 2 + offSz
                                 } else {
-                                    pos = pkt.size
+                                    pos = dataEnd
                                 }
                             }
-                            if (pos < pkt.size) {
-                                ppp.handleFrame(pkt.copyOfRange(pos, pkt.size)) { ipv4 ->
+                            if (pos < dataEnd) {
+                                ppp.handleFrame(pkt.copyOfRange(pos, dataEnd)) { ipv4 ->
                                     writeToTun(ipv4)
                                 }
                             }
@@ -1015,6 +1022,7 @@ class PPTPVpnService : VpnService() {
 
         val builder = Builder()
             .setSession("Universal WebUI · $profileName")
+            .setBlocking(true)
             .setMtu(effectiveMtu)
             .addAddress(clientIp, 32)
 
@@ -1077,14 +1085,28 @@ class PPTPVpnService : VpnService() {
 
         val reader = Thread({
             val tunIn = FileInputStream(tun.fileDescriptor)
-            val buf = ByteArray(2048)
+            val buf = ByteArray(4096)
             try {
-                while (isRunning.get()) {
-                    val len = tunIn.read(buf)
-                    if (len <= 0) break
+                while (isRunning.get() && vpnInterface != null) {
+                    val len = try {
+                        tunIn.read(buf)
+                    } catch (e: Exception) {
+                        if (!isRunning.get() || vpnInterface == null) break
+                        Thread.sleep(5)
+                        continue
+                    }
+                    if (len < 0) break
+                    if (len == 0) {
+                        // Never exit reader on 0-byte read (non-blocking EAGAIN edge case)
+                        Thread.sleep(5)
+                        continue
+                    }
                     // Forward IPv4 packets only (version nibble == 4)
-                    if ((buf[0].toInt() ushr 4) == 4 && len >= 20) {
-                        val pkt = buf.copyOfRange(0, len)
+                    val version = (buf[0].toInt() and 0xF0) ushr 4
+                    if (version == 4 && len >= 20) {
+                        val ipTotalLen = readU16(buf, 2)
+                        val pktLen = if (ipTotalLen in 20..len) ipTotalLen else len
+                        val pkt = buf.copyOfRange(0, pktLen)
                         clampTcpSynMss(pkt, maxTcpMss)
                         txPackets.incrementAndGet()
                         onTunIpv4Packet(pkt)
@@ -1094,6 +1116,7 @@ class PPTPVpnService : VpnService() {
                 // Closed on disconnect
             }
         }, "UniversalTunReader")
+        reader.priority = Thread.MAX_PRIORITY - 1
         tunReaderThread = reader
         reader.start()
 
@@ -1177,9 +1200,16 @@ class PPTPVpnService : VpnService() {
     private fun writeToTun(ipv4Packet: ByteArray) {
         val out = tunOutStream ?: return
         if (ipv4Packet.size < 20) return
+        val version = (ipv4Packet[0].toInt() and 0xF0) ushr 4
+        if (version != 4) return
+        val ipTotalLen = readU16(ipv4Packet, 2)
+        if (ipTotalLen < 20 || ipTotalLen > ipv4Packet.size) return
+        val cleanPkt = if (ipTotalLen == ipv4Packet.size) ipv4Packet else ipv4Packet.copyOfRange(0, ipTotalLen)
         try {
-            clampTcpSynMss(ipv4Packet, 1300)
-            out.write(ipv4Packet)
+            clampTcpSynMss(cleanPkt, 1300)
+            synchronized(tunWriteLock) {
+                out.write(cleanPkt)
+            }
             rxPackets.incrementAndGet()
         } catch (_: Exception) {}
     }
@@ -1216,6 +1246,7 @@ class PPTPVpnService : VpnService() {
         private var lcpLocalAcked = false
         private var lcpRemoteAcked = false
         private var lcpSendMru = true
+        private var localMru = 1340
         private var lcpSendMagic = true
         private var lastLcpReqMs = 0L
 
@@ -1278,7 +1309,7 @@ class PPTPVpnService : VpnService() {
             lastLcpReqMs = System.currentTimeMillis()
             val opts = ByteArrayOutputStream()
             if (lcpSendMru) {
-                opts.write(byteArrayOf(1, 4, 0x05, 0x3C)) // MRU 1340 (aligned with TUN MTU)
+                opts.write(byteArrayOf(1, 4, ((localMru ushr 8) and 0xFF).toByte(), (localMru and 0xFF).toByte()))
             }
             if (lcpSendMagic) {
                 val b = ByteBuffer.allocate(6).order(ByteOrder.BIG_ENDIAN).apply {
@@ -1442,8 +1473,8 @@ class PPTPVpnService : VpnService() {
 
                                 else -> naks.write(byteArrayOf(3, 5, 0xC2.toByte(), 0x23, 0x81.toByte()))
                             }
-                        } else if (otype in listOf(1, 2, 5, 7, 8)) {
-                            // Accept MRU, ACCM, Magic, PFC, ACFC
+                        } else if (otype in listOf(1, 2, 5)) {
+                            // Accept MRU, ACCM, Magic only (reject PFC/ACFC so framing stays clean FF 03)
                         } else {
                             rejects.write(raw)
                         }
@@ -1467,7 +1498,14 @@ class PPTPVpnService : VpnService() {
                     maybeStartAuthOrIpcp()
                 }
 
-                3 -> sendLcpConfReq() // Configure-Nak
+                3 -> { // Configure-Nak (adopt MikroTik's suggested MRU if requested)
+                    for ((otype, raw) in parseOptions(body)) {
+                        if (otype == 1 && raw.size == 4) {
+                            localMru = readU16(raw, 2).coerceIn(1200, 1460)
+                        }
+                    }
+                    sendLcpConfReq()
+                }
 
                 4 -> { // Configure-Reject
                     for ((otype, _) in parseOptions(body)) {

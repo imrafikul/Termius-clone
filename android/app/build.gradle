@@ -41,9 +41,20 @@ android {
         multiDexEnabled true
     }
 
+    signingConfigs {
+        release {
+            def customStore = System.getenv("ANDROID_KEYSTORE_PATH")
+            storeFile customStore ? file(customStore) : file("release-signing.p12")
+            storeType "PKCS12"
+            storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: "android"
+            keyAlias System.getenv("ANDROID_KEY_ALIAS") ?: "universalwebui"
+            keyPassword System.getenv("ANDROID_KEY_PASSWORD") ?: "android"
+        }
+    }
+
     buildTypes {
         release {
-            signingConfig signingConfigs.debug
+            signingConfig signingConfigs.release
             minifyEnabled false
             shrinkResources false
         }
