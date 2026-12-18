@@ -10,6 +10,7 @@ import android.net.IpPrefix
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.system.OsConstants
 import androidx.core.app.NotificationCompat
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
@@ -409,6 +410,10 @@ class PPTPVpnService : VpnService() {
         val rawSock = Socket()
         protect(rawSock)
         rawSock.tcpNoDelay = true
+        try {
+            rawSock.receiveBufferSize = 512 * 1024
+            rawSock.sendBufferSize = 512 * 1024
+        } catch (_: Exception) {}
         rawSock.connect(InetSocketAddress(resolvedServerAddr, port), connectTimeoutMs)
         val sslSock = sslCtx.socketFactory.createSocket(rawSock, host, port, true) as SSLSocket
         sslSock.soTimeout = 8000
@@ -1017,7 +1022,7 @@ class PPTPVpnService : VpnService() {
         rxPackets.set(0)
         lastStatsEmitMs = System.currentTimeMillis()
 
-        val effectiveMtu = mtu.coerceIn(1200, 1340)
+        val effectiveMtu = mtu.coerceIn(1200, 1280)
         val maxTcpMss = effectiveMtu - 40
 
         val builder = Builder()
@@ -1025,15 +1030,26 @@ class PPTPVpnService : VpnService() {
             .setBlocking(true)
             .setMtu(effectiveMtu)
             .addAddress(clientIp, 32)
+            .allowFamily(OsConstants.AF_INET)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             builder.setMetered(false)
         }
 
-        // Put reliable public DNS (8.8.8.8 / 1.1.1.1) FIRST so Android never stalls
-        // if MikroTik advertises a local router IP with allow-remote-requests=no.
-        val dnsList = linkedSetOf("8.8.8.8", "1.1.1.1")
-        if (dnsIp.isNotEmpty() && dnsIp != "0.0.0.0") dnsList.add(dnsIp)
+        // Smart DNS priority:
+        // If MikroTik IPCP provides a real non-private DNS (ISP/Public DNS), put it FIRST so
+        // ISP networks that block external 8.8.8.8 still resolve DNS immediately; otherwise put
+        // 8.8.8.8 / 1.1.1.1 first so private gateway IPs without allow-remote-requests never stall.
+        val dnsList = linkedSetOf<String>()
+        val hasValidDns = dnsIp.isNotEmpty() && dnsIp != "0.0.0.0"
+        if (hasValidDns && !isPrivateOrLocalIpv4(dnsIp)) {
+            dnsList.add(dnsIp)
+        }
+        dnsList.add("8.8.8.8")
+        dnsList.add("1.1.1.1")
+        if (hasValidDns) {
+            dnsList.add(dnsIp)
+        }
         for (dns in dnsList) {
             builder.addDnsServer(dns)
         }
@@ -1197,6 +1213,19 @@ class PPTPVpnService : VpnService() {
         pkt[ihl + 17] = (csum and 0xFF).toByte()
     }
 
+    private fun isPrivateOrLocalIpv4(ip: String): Boolean {
+        val parts = ip.trim().split(".")
+        if (parts.size != 4) return true
+        val o1 = parts[0].toIntOrNull() ?: return true
+        val o2 = parts[1].toIntOrNull() ?: return true
+        return o1 == 0 ||
+            o1 == 10 ||
+            o1 == 127 ||
+            (o1 == 172 && o2 in 16..31) ||
+            (o1 == 192 && o2 == 168) ||
+            (o1 == 100 && o2 in 64..127)
+    }
+
     private fun writeToTun(ipv4Packet: ByteArray) {
         val out = tunOutStream ?: return
         if (ipv4Packet.size < 20) return
@@ -1206,7 +1235,7 @@ class PPTPVpnService : VpnService() {
         if (ipTotalLen < 20 || ipTotalLen > ipv4Packet.size) return
         val cleanPkt = if (ipTotalLen == ipv4Packet.size) ipv4Packet else ipv4Packet.copyOfRange(0, ipTotalLen)
         try {
-            clampTcpSynMss(cleanPkt, 1300)
+            clampTcpSynMss(cleanPkt, 1240)
             synchronized(tunWriteLock) {
                 out.write(cleanPkt)
             }
@@ -1246,7 +1275,7 @@ class PPTPVpnService : VpnService() {
         private var lcpLocalAcked = false
         private var lcpRemoteAcked = false
         private var lcpSendMru = true
-        private var localMru = 1340
+        private var localMru = 1280
         private var lcpSendMagic = true
         private var lastLcpReqMs = 0L
 
